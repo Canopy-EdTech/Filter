@@ -43,6 +43,7 @@ type Service struct {
 	cfg      Config
 	store    CodeStore
 	logger   *slog.Logger
+	provider *oidc.Provider
 	oauth    oauth2.Config
 	verifier *oidc.IDTokenVerifier
 }
@@ -54,9 +55,10 @@ func New(ctx context.Context, cfg Config, store CodeStore, logger *slog.Logger) 
 		return nil, fmt.Errorf("contact identity provider: %w", err)
 	}
 	return &Service{
-		cfg:    cfg,
-		store:  store,
-		logger: logger,
+		cfg:      cfg,
+		store:    store,
+		logger:   logger,
+		provider: provider,
 		oauth: oauth2.Config{
 			ClientID:     cfg.ClientID,
 			ClientSecret: cfg.ClientSecret,
@@ -185,6 +187,27 @@ func (s *Service) identify(ctx context.Context, code string, a attempt) (string,
 	var claims map[string]any
 	if err := idToken.Claims(&claims); err != nil {
 		return "", fmt.Errorf("read claims: %w", err)
+	}
+
+	// Many providers, Nextcloud among them, only put the user's details in
+	// the UserInfo response.
+	if _, ok := claims[s.cfg.UsernameClaim]; !ok {
+		info, err := s.provider.UserInfo(ctx, oauth2.StaticTokenSource(token))
+		if err != nil {
+			return "", fmt.Errorf("claim %q is not in the ID token, and fetching user info failed: %w", s.cfg.UsernameClaim, err)
+		}
+		if info.Subject != idToken.Subject {
+			return "", errors.New("user info belongs to another user")
+		}
+		var extra map[string]any
+		if err := info.Claims(&extra); err != nil {
+			return "", fmt.Errorf("read user info: %w", err)
+		}
+		for name, value := range extra {
+			if _, ok := claims[name]; !ok { // the signed token takes precedence
+				claims[name] = value
+			}
+		}
 	}
 	return s.username(claims)
 }

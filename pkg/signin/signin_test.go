@@ -36,6 +36,7 @@ type idp struct {
 
 	mu        sync.Mutex
 	claims    map[string]any
+	userInfo  map[string]any // served only if set
 	nonce     string
 	challenge string
 }
@@ -50,6 +51,23 @@ func newIDP(t *testing.T, claims map[string]any) *idp {
 	keys := &oidctest.Server{PublicKeys: []oidctest.PublicKey{{PublicKey: key.Public(), KeyID: "k", Algorithm: "RS256"}}}
 	mux := http.NewServeMux()
 	mux.Handle("/", keys)
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+		doc := map[string]any{"issuer": p.url, "authorization_endpoint": p.url + "/auth", "token_endpoint": p.url + "/token",
+			"jwks_uri": p.url + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}}
+		if p.userInfo != nil {
+			doc["userinfo_endpoint"] = p.url + "/userinfo"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(doc)
+	})
+	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer a" {
+			http.Error(w, "no token", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(p.userInfo)
+	})
 	mux.HandleFunc("/auth", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		p.mu.Lock()
@@ -159,6 +177,32 @@ func TestSignInRejected(t *testing.T) {
 			resp.Body.Close()
 			if resp.StatusCode != http.StatusForbidden || store.username != "" {
 				t.Fatalf("%d, stored %q", resp.StatusCode, store.username)
+			}
+		})
+	}
+}
+
+func TestDetailsFromUserInfo(t *testing.T) {
+	for name, tt := range map[string]struct {
+		info map[string]any
+		want string
+	}{
+		"email":        {map[string]any{"sub": "1", "email": "ann@school.example", "email_verified": true}, "ann@school.example"},
+		"unverified":   {map[string]any{"sub": "1", "email": "ann@school.example", "email_verified": false}, ""},
+		"another user": {map[string]any{"sub": "2", "email": "ann@school.example", "email_verified": true}, ""},
+		"no email":     {map[string]any{"sub": "1"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &memoryStore{}
+			p := newIDP(t, nil)
+			p.userInfo = tt.info
+			resp, err := newBrowser(t).Get(newService(t, p, store).URL + "/login")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if store.username != tt.want {
+				t.Fatalf("%d, stored %q, want %q", resp.StatusCode, store.username, tt.want)
 			}
 		})
 	}

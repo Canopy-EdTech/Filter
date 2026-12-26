@@ -100,7 +100,7 @@ INSERT INTO users (username, group_id) SELECT 'j.smith@school.example', id FROM 
 
 #### OpenID Connect
 
-1. Register a web application with your provider, with the redirect address `https://signin.school.example/callback`, and fill in `signin.json`. For Microsoft, the issuer is `https://login.microsoftonline.com/<tenant id>/v2.0` and `username_claim` is usually `preferred_username`.
+1. Register a web application with your provider, with the redirect address `https://signin.school.example/callback`, and fill in `signin.json`. For Microsoft, the issuer is `https://login.microsoftonline.com/<tenant id>/v2.0` and `username_claim` is usually `preferred_username`. For Nextcloud (the "OIDC Identity Provider" app), the issuer is the address of your Nextcloud, and users need a verified email address.
 2. Add `accept` rules for the provider's own domains (such as `accounts.google.com`) to every group that requires sign-in, or people can't reach the login page. **Accepted sites work without signing in**, so keep that list short.
 3. Turn it on:
 
