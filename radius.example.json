@@ -1,0 +1,9 @@
+{
+	"listen_addr": ":1813",
+	"database_url": "postgres://postgres:postgres@localhost:5432/canopy_filter?sslmode=disable",
+	"log_level": "info",
+	"session_timeout": "1h",
+	"clients": [
+		{ "network": "10.0.0.5/32", "secret": "CHANGE_ME" }
+	]
+}

@@ -59,6 +59,7 @@ type harness struct {
 	client    *http.Client
 	logs      *syncBuffer
 	history   *fakeRecorder
+	db        *fakedb.DB
 	pagePath  string
 	pageCheck string
 }
@@ -110,6 +111,7 @@ func newHarness(t *testing.T, rules map[int64][]fakedb.Rule, networks ...map[str
 		proxyURL: proxyURL,
 		logs:     logs,
 		history:  history,
+		db:       fake,
 		pagePath: pagePath,
 		client: &http.Client{
 			Timeout: 10 * time.Second,

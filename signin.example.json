@@ -1,0 +1,13 @@
+{
+	"listen_addr": ":8443",
+	"public_url": "https://signin.school.example",
+	"tls_cert_path": "certs/signin.crt",
+	"tls_key_path": "certs/signin.key",
+	"database_url": "postgres://postgres:postgres@localhost:5432/canopy_filter?sslmode=disable",
+	"log_level": "info",
+	"issuer": "https://accounts.google.com",
+	"client_id": "CHANGE_ME",
+	"client_secret": "CHANGE_ME",
+	"username_claim": "email",
+	"allowed_domains": ["school.example"]
+}

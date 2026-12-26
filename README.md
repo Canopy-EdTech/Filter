@@ -73,7 +73,53 @@ New databases only need `db/schema.sql`. Older databases need the migrations the
 ```bash
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/001_groups.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/002_access_log.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/003_sign_in.sql
 ```
+
+### Sign-in
+
+The filter can follow people instead of networks. Two optional programs record who is using which address; both only talk to the database, never to the filter:
+
+| Program | Use it when | Config |
+|---|---|---|
+| `canopy-signin` | People should sign in with Google, Microsoft or any other OpenID Connect provider | `signin.json` (copy `signin.example.json`) |
+| `canopy-radius` | The Wi-Fi already has personal logins and can send RADIUS accounting | `radius.json` (copy `radius.example.json`) |
+
+```bash
+go build ./cmd/canopy-signin
+go build ./cmd/canopy-radius
+```
+
+If both report the same address, the most recent report wins.
+
+**Groups.** Someone listed in `users` gets that group wherever they are. Everyone else gets the group of their network, so usually only staff need listing. Usernames are lower case and must match what the source reports: OpenID Connect gives email addresses, while RADIUS may give plain names.
+
+```sql
+INSERT INTO users (username, group_id) SELECT 'j.smith@school.example', id FROM groups WHERE name = 'Staff';
+```
+
+#### OpenID Connect
+
+1. Register a web application with your provider, with the redirect address `https://signin.school.example/callback`, and fill in `signin.json`. For Microsoft, the issuer is `https://login.microsoftonline.com/<tenant id>/v2.0` and `username_claim` is usually `preferred_username`.
+2. Add `accept` rules for the provider's own domains (such as `accounts.google.com`) to every group that requires sign-in, or people can't reach the login page. **Accepted sites work without signing in**, so keep that list short.
+3. Turn it on:
+
+```sql
+UPDATE sign_in_settings SET login_url = 'https://signin.school.example/login';
+UPDATE groups SET require_sign_in = TRUE WHERE name = 'Default';
+```
+
+- Don't require sign-in for groups with printers and other devices that have no browser.
+- A sign-in belongs to an IP address. It ends after 30 minutes without traffic or after 10 hours (`idle_minutes` and `max_hours` in `sign_in_settings`). If another device gets the same address before then, it is treated as the same person.
+- `https://signin.canopy.internal/` shows who is signed in and has a sign-out button. It only exists inside the proxy. Signing out there does not sign out of the Google or Microsoft account.
+
+#### RADIUS
+
+Point your Wi-Fi's RADIUS **accounting** (not authentication) at `canopy-radius`, UDP port 1813, and list each sender with its shared secret in `radius.json`.
+
+- Messages must include the client's address (`Framed-IP-Address`), and interim updates must be on, more often than `session_timeout`.
+- Anonymous logins, computer accounts and devices admitted by MAC address are not treated as people.
+- Accounting messages are not encrypted. Keep them on a management network.
 
 ### Browsing history
 
@@ -86,7 +132,7 @@ The filter writes to the `access_log` table. `kind` is one of:
 | `block` | Any blocked request, with the rule that matched in `reason`. |
 | `tunnel` | A connection to an accepted HTTPS site. Only the host is known, and repeats within 10 minutes are logged once. |
 
-- Entries identify a client by IP address. `user_name` stays empty until the filter supports sign-in.
+- `user_name` is empty if nobody was signed in; `client_ip` is always recorded.
 - Logs are kept for 365 days. Change it with `UPDATE log_settings SET retention_days = 90;`. **Lowering it permanently deletes older logs**, within the hour.
 - Values of secret-looking URL parameters (tokens, passwords, codes) are replaced by `REDACTED`. Search terms are kept. Secrets in the path of a URL can't be recognised and are stored.
 - Sites that load content without opening a new page, such as YouTube, only show the first page.
@@ -110,7 +156,7 @@ Schedule behavior:
 go test ./...
 ```
 
-The Postgres tests in `pkg/filter` and `pkg/accesslog` run the real queries and `db/schema.sql`, and are skipped unless `TEST_DATABASE_URL` is set. Each test works in its own temporary schema, so any database you point it at is left untouched, but use a throwaway one:
+The Postgres tests run the real queries and `db/schema.sql`, and are skipped unless `TEST_DATABASE_URL` is set. Each test works in its own temporary schema, so any database you point it at is left untouched, but use a throwaway one:
 
 ```bash
 docker run --rm -d --name canopy-test-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=canopy_test -p 54329:5432 postgres:17

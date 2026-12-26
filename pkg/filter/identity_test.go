@@ -1,0 +1,154 @@
+package filter
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/Canopy-EdTech/Filter/internal/fakedb"
+)
+
+func clientAt(e *Engine, ip string) Client {
+	req := get("https://x.example/")
+	req.RemoteAddr = ip + ":1234"
+	return e.Client(req)
+}
+
+func TestClientIdentity(t *testing.T) {
+	e, fake, _ := newScheduledEngine(t, monday("12:00:00"), nil)
+	fake.SetSignIn(fakedb.SignIn{
+		Sessions: []fakedb.Session{
+			{IP: "10.0.2.7", Username: "teacher", Source: "radius", Group: 99, Expires: time.Hour},
+			{IP: "10.0.2.8", Username: "pupil", Source: "radius", Expires: time.Hour},
+		},
+		RequireSignIn: []int{2},
+	})
+	for ip, want := range map[string]Client{
+		"10.0.2.7":  {GroupID: 99, Username: "teacher"}, // own group beats the network's
+		"10.0.2.8":  {GroupID: 2, Username: "pupil"},
+		"10.0.2.9":  {GroupID: 2, SignInRequired: true},
+		"10.0.1.9":  {GroupID: 1},
+		"192.0.2.1": {GroupID: DefaultGroupID},
+	} {
+		if got := clientAt(e, ip); got != want {
+			t.Errorf("%s: %+v, want %+v", ip, got, want)
+		}
+	}
+}
+
+func TestSessionsExpireEvenDuringAnOutage(t *testing.T) {
+	e, fake, clock := newScheduledEngine(t, monday("12:00:00"), nil)
+	fake.SetSignIn(fakedb.SignIn{Sessions: []fakedb.Session{{IP: "10.0.1.7", Username: "ann", Source: "radius", Expires: time.Hour}}})
+	if got := clientAt(e, "10.0.1.7"); got.Username != "ann" {
+		t.Fatalf("%+v", got)
+	}
+	fake.SetError(errors.New("db down"))
+	clock.Advance(59 * time.Minute)
+	if got := clientAt(e, "10.0.1.7"); got.Username != "ann" {
+		t.Fatalf("outage dropped a valid session: %+v", got)
+	}
+	clock.Advance(2 * time.Minute)
+	if got := clientAt(e, "10.0.1.7"); got.Username != "" {
+		t.Fatalf("session outlived its expiry: %+v", got)
+	}
+}
+
+func TestActivityExtendsBrowserSessionsUpToTheLimit(t *testing.T) {
+	e, fake, clock := newScheduledEngine(t, monday("08:00:00"), nil)
+	fake.SetSignIn(fakedb.SignIn{IdleMinutes: 30, Sessions: []fakedb.Session{
+		{IP: "10.0.1.7", Username: "active", Source: "oidc", Expires: 30 * time.Minute, HardEnd: 2 * time.Hour},
+		{IP: "10.0.1.8", Username: "idle", Source: "oidc", Expires: 30 * time.Minute, HardEnd: 2 * time.Hour},
+	}})
+	if err := e.LoadSessions(); err != nil {
+		t.Fatal(err)
+	}
+	fake.SetError(errors.New("db down")) // so only the local copy counts
+	for elapsed := time.Duration(0); elapsed < 110*time.Minute; elapsed += 10 * time.Minute {
+		if got := clientAt(e, "10.0.1.7"); got.Username != "active" {
+			t.Fatalf("active session ended after %s", elapsed)
+		}
+		clock.Advance(10 * time.Minute)
+	}
+	if got := clientAt(e, "10.0.1.8"); got.Username != "" {
+		t.Fatal("idle session did not end")
+	}
+	clock.Advance(11 * time.Minute)
+	if got := clientAt(e, "10.0.1.7"); got.Username != "" {
+		t.Fatal("session outlived its maximum length")
+	}
+}
+
+func TestIsLoginServer(t *testing.T) {
+	e, fake := newTestEngine(t, nil)
+	fake.SetSignIn(fakedb.SignIn{LoginURL: "https://signin.example/login"})
+	for target, want := range map[string]bool{
+		"https://signin.example/callback":     true,
+		"https://SIGNIN.example:443/":         true,
+		"https://signin.example:8080/":        false,
+		"http://signin.example/":              false,
+		"https://signin.example.evil.example": false,
+	} {
+		if got := e.IsLoginServer(get(target).URL); got != want {
+			t.Errorf("%s: %v, want %v", target, got, want)
+		}
+	}
+}
+
+func TestPostgresSignInCodes(t *testing.T) {
+	db := newSchemaDB(t)
+	if _, err := db.Exec(`INSERT INTO sign_in_codes VALUES ($1, 'ann', now() + interval '1 minute'), ($2, 'old', now() - interval '1 second')`,
+		HashSignInCode("good"), HashSignInCode("expired")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO users VALUES ('ann', 99)`); err != nil {
+		t.Fatal(err)
+	}
+	e := pgEngine(db)
+	req := get("https://x.example/")
+	req.RemoteAddr = "10.0.2.7:1"
+
+	for _, code := range []string{"", "unknown", "expired"} {
+		if _, err := e.CompleteSignIn(req, code); !errors.Is(err, ErrInvalidCode) {
+			t.Errorf("code %q: %v", code, err)
+		}
+	}
+	if name, err := e.CompleteSignIn(req, "good"); err != nil || name != "ann" {
+		t.Fatalf("%q, %v", name, err)
+	}
+	if got := clientAt(e, "10.0.2.7"); got != (Client{GroupID: 99, Username: "ann"}) {
+		t.Fatalf("after sign-in: %+v", got)
+	}
+	if _, err := e.CompleteSignIn(req, "good"); !errors.Is(err, ErrInvalidCode) {
+		t.Fatalf("code worked twice: %v", err)
+	}
+	if err := e.SignOut(req); err != nil {
+		t.Fatal(err)
+	}
+	if got := clientAt(e, "10.0.2.7"); got.Username != "" {
+		t.Fatalf("after sign-out: %+v", got)
+	}
+}
+
+func TestPostgresActivityIsSaved(t *testing.T) {
+	db := newSchemaDB(t)
+	if _, err := db.Exec(`INSERT INTO client_sessions VALUES
+		('10.0.1.7', 'ann', 'oidc', '', now(), now(), now() + interval '5 minutes'),
+		('10.0.1.8', 'bob', 'oidc', '', now() - interval '595 minutes', now(), now() + interval '2 minutes')`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	e := pgEngine(db, WithClock(func() time.Time { return now }))
+	clientAt(e, "10.0.1.7")
+	clientAt(e, "10.0.1.8")
+	now = now.Add(sessionRefresh)
+	clientAt(e, "10.0.1.7")                                                   // the next refresh saves it
+	for ip, want := range map[string]float64{"10.0.1.7": 30, "10.0.1.8": 5} { // 5 minutes until the 10 hour limit
+		var minutes float64
+		if err := db.QueryRow(`SELECT EXTRACT(EPOCH FROM expires_at - now())::float8 / 60 FROM client_sessions WHERE ip = $1`, ip).Scan(&minutes); err != nil {
+			t.Fatal(err)
+		}
+		if minutes < want-0.5 || minutes > want {
+			t.Errorf("%s expires in %.1f minutes, want %v", ip, minutes, want)
+		}
+	}
+}

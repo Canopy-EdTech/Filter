@@ -2,7 +2,6 @@ package filter
 
 import (
 	"fmt"
-	"net/http"
 	"net/netip"
 	"sync"
 	"time"
@@ -32,22 +31,10 @@ func (e *Engine) LoadNetworks() error {
 	return e.reloadNetworks(e.now())
 }
 
-// GroupID maps a request to its filtering group using the address of
-// the client connection; the most specific network wins. Request headers are
-// deliberately not consulted: clients control them, so they could pick a less
-// restricted group.
-func (e *Engine) GroupID(req *http.Request) int {
-	if req == nil {
-		return DefaultGroupID
-	}
-	client, err := netip.ParseAddrPort(req.RemoteAddr)
-	if err != nil {
-		return DefaultGroupID
-	}
-	// Dual-stack listeners report IPv4 clients as ::ffff:a.b.c.d, and prefixes
-	// never contain addresses that carry an IPv6 zone.
-	addr := client.Addr().Unmap().WithZone("")
-
+// networkGroup returns the group of the most specific network containing addr.
+// Request headers are deliberately not consulted anywhere in identifying a
+// client: clients control them, so they could pick a less restricted group.
+func (e *Engine) networkGroup(addr netip.Addr) int {
 	groupID, bits := DefaultGroupID, -1
 	for network, id := range e.currentNetworks() {
 		if network.Bits() > bits && network.Contains(addr) {

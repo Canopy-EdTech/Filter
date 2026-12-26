@@ -45,6 +45,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer db.Close()
+	db.SetMaxOpenConns(20)
 
 	if err := db.Ping(); err != nil {
 		logger.Error("Failed to reach database", "error", err)
@@ -66,6 +67,11 @@ func main() {
 	blockingEngine := filter.NewEngine(db, filter.WithLocation(loc), filter.WithRefreshInterval(refresh), filter.WithLogger(logger))
 	if err := blockingEngine.LoadNetworks(); err != nil {
 		logger.Error("Failed to load group networks; existing databases need db/migrations/001_groups.sql", "error", err)
+		os.Exit(1)
+	}
+
+	if err := blockingEngine.LoadSessions(); err != nil {
+		logger.Error("Failed to load client sessions; existing databases need db/migrations/003_sign_in.sql", "error", err)
 		os.Exit(1)
 	}
 

@@ -43,3 +43,11 @@ frontend/package-lock.json
 
 # Local runtime config (contains DB credentials); copy config.example.json
 config.json
+
+# Sign-in service configs (contain secrets); copy the .example.json files
+/signin.json
+/radius.json
+
+# Binaries built in the repository root
+/canopy-signin
+/canopy-radius

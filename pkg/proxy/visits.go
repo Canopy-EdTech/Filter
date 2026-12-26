@@ -15,11 +15,13 @@ type Recorder interface {
 }
 
 func newEntry(engine *filter.Engine, req *http.Request, kind accesslog.Kind) accesslog.Entry {
+	client := engine.Client(req)
 	entry := accesslog.Entry{
-		GroupID: engine.GroupID(req),
-		Kind:    kind,
-		Method:  req.Method,
-		Host:    strings.ToLower(req.URL.Hostname()),
+		GroupID:  client.GroupID,
+		Username: client.Username,
+		Kind:     kind,
+		Method:   req.Method,
+		Host:     strings.ToLower(req.URL.Hostname()),
 	}
 	if client, err := netip.ParseAddrPort(req.RemoteAddr); err == nil {
 		entry.ClientIP = client.Addr().Unmap().WithZone("")
@@ -34,7 +36,7 @@ func newEntry(engine *filter.Engine, req *http.Request, kind accesslog.Kind) acc
 // to the images, scripts, frames and background calls that pages trigger.
 // kind is Prefetch when the browser loaded it before anyone asked for it.
 func pageVisit(req *http.Request, resp *http.Response) (kind accesslog.Kind, ok bool) {
-	if req.Method != http.MethodGet && req.Method != http.MethodPost {
+	if !isNavigation(req) {
 		return "", false
 	}
 	notModified := resp.StatusCode == http.StatusNotModified
@@ -42,15 +44,8 @@ func pageVisit(req *http.Request, resp *http.Response) (kind accesslog.Kind, ok 
 		return "", false // for redirects, the page the client lands on is logged
 	}
 
-	if dest := req.Header.Get("Sec-Fetch-Dest"); dest != "" {
-		if dest != "document" {
-			return "", false
-		}
-	} else {
-		// Browsers omit Sec-Fetch-* on plain HTTP, and old ones never send it.
-		if !strings.Contains(strings.ToLower(req.Header.Get("Accept")), "text/html") {
-			return "", false
-		}
+	if req.Header.Get("Sec-Fetch-Dest") == "" {
+		// Without the browser's word for it, only count HTML as a page.
 		contentType := strings.ToLower(resp.Header.Get("Content-Type"))
 		if !notModified && !strings.HasPrefix(contentType, "text/html") && !strings.HasPrefix(contentType, "application/xhtml") {
 			return "", false

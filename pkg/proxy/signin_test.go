@@ -1,0 +1,115 @@
+package proxy
+
+import (
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Canopy-EdTech/Filter/internal/fakedb"
+	"github.com/Canopy-EdTech/Filter/pkg/accesslog"
+	"github.com/Canopy-EdTech/Filter/pkg/filter"
+)
+
+const loginURL = "https://signin.example/login"
+
+func newSignInHarness(t *testing.T, signIn fakedb.SignIn) (*harness, *upstream) {
+	h := newHarness(t, map[int64][]fakedb.Rule{filter.DefaultGroupID: {
+		{Type: "domain", Pattern: "blocked.example", Action: "block"},
+		{Type: "domain", Pattern: "localhost", Action: "accept"},
+	}})
+	h.db.SetSignIn(signIn)
+	return h, newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, "hello")
+	})
+}
+
+func TestE2ESignInRequired(t *testing.T) {
+	h, up := newSignInHarness(t, fakedb.SignIn{LoginURL: loginURL, RequireSignIn: []int{1}})
+
+	resp, _ := h.do(http.MethodGet, up.URL+"/page?q=1", nil, navigate)
+	to, _ := url.Parse(resp.Header.Get("Location"))
+	if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(to.String(), loginURL+"?") || to.Query().Get("return") != up.URL+"/page?q=1" {
+		t.Fatalf("page: %d to %q", resp.StatusCode, to)
+	}
+	resp, _ = h.do(http.MethodPost, up.URL+"/form?q=1", strings.NewReader("a=b"), navigate)
+	to, _ = url.Parse(resp.Header.Get("Location"))
+	if to.Query().Get("return") != up.URL+"/" {
+		t.Fatalf("form: to %q", to)
+	}
+	resp, _ = h.do(http.MethodGet, up.URL+"/image", nil, map[string]string{"Sec-Fetch-Dest": "image"})
+	if resp.StatusCode != http.StatusForbidden || resp.Header.Get("Location") != "" {
+		t.Fatalf("image: %d", resp.StatusCode)
+	}
+	// The same over HTTPS, inside the decrypted tunnel.
+	resp, _ = h.do(http.MethodGet, "https"+strings.TrimPrefix(up.URL, "http")+"/page", nil, navigate)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("https: %d", resp.StatusCode)
+	}
+	if up.hits.Load() != 0 {
+		t.Fatal("a request got through without a sign-in")
+	}
+
+	// Blocked sites say so, and accepted sites work.
+	resp, body := h.do(http.MethodGet, "http://blocked.example/", nil, navigate)
+	assertBlockPage(t, resp, body)
+	if resp, body := h.do(http.MethodGet, asLocalhost(up), nil, navigate); resp.StatusCode != 200 || body != "hello" {
+		t.Fatalf("accepted site: %d %q", resp.StatusCode, body)
+	}
+}
+
+func TestE2ESignInRequiredWithoutALoginPage(t *testing.T) {
+	h, up := newSignInHarness(t, fakedb.SignIn{RequireSignIn: []int{1}})
+	resp, body := h.do(http.MethodGet, up.URL, nil, navigate)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "not set up") || up.hits.Load() != 0 {
+		t.Fatalf("%d %q", resp.StatusCode, body)
+	}
+}
+
+func TestE2ELoginServerIsReachable(t *testing.T) {
+	h, up := newSignInHarness(t, fakedb.SignIn{RequireSignIn: []int{1}})
+	h.db.SetSignIn(fakedb.SignIn{LoginURL: up.URL + "/login", RequireSignIn: []int{1}})
+	if resp, body := h.do(http.MethodGet, up.URL+"/callback", nil, navigate); resp.StatusCode != 200 || body != "hello" {
+		t.Fatalf("%d %q", resp.StatusCode, body)
+	}
+	if entries := h.history.all(); len(entries) != 0 {
+		t.Fatalf("sign-in was logged as browsing: %+v", entries)
+	}
+}
+
+func TestE2ESignedInVisitsNameTheUser(t *testing.T) {
+	h, up := newSignInHarness(t, fakedb.SignIn{LoginURL: loginURL, RequireSignIn: []int{1}, Sessions: []fakedb.Session{
+		{IP: "127.0.0.1", Username: "ann", Source: "radius", Expires: time.Hour},
+	}})
+	if resp, body := h.do(http.MethodGet, up.URL, nil, navigate); resp.StatusCode != 200 || body != "hello" {
+		t.Fatalf("%d %q", resp.StatusCode, body)
+	}
+	if e := h.history.only(t, accesslog.Visit); e.Username != "ann" {
+		t.Fatalf("entry %+v", e)
+	}
+
+	resp, body := h.get("https://" + filter.SignInHost + "/")
+	if resp.StatusCode != 200 || !strings.Contains(body, "ann") {
+		t.Fatalf("status page: %d %q", resp.StatusCode, body)
+	}
+}
+
+func TestE2ESignInHostRequests(t *testing.T) {
+	h, _ := newSignInHarness(t, fakedb.SignIn{})
+	base := "https://" + filter.SignInHost
+	resp, _ := h.get("http://" + filter.SignInHost + "/complete?code=x")
+	if resp.Header.Get("Location") != base+"/" {
+		t.Errorf("plain HTTP: %d %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	for origin, want := range map[string]int{base: http.StatusSeeOther, "https://evil.example": http.StatusForbidden, "": http.StatusForbidden} {
+		if resp, _ := h.do(http.MethodPost, base+"/sign-out", nil, map[string]string{"Origin": origin}); resp.StatusCode != want {
+			t.Errorf("sign out from %q: %d, want %d", origin, resp.StatusCode, want)
+		}
+	}
+	if resp, _ := h.get(base + "/other"); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("unknown page: %d", resp.StatusCode)
+	}
+}

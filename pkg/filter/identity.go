@@ -1,0 +1,379 @@
+package filter
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/lib/pq"
+)
+
+// SignInHost is a reserved name that only exists inside the proxy. Browsers
+// are sent here to complete a sign-in, because only the filter can see which
+// address they really have.
+const SignInHost = "signin.canopy.internal"
+
+const (
+	// sessionRefresh is how often sessions are re-read from the database.
+	sessionRefresh = 2 * time.Second
+	// sessionTimeout bounds how long a request can wait for that.
+	sessionTimeout = 3 * time.Second
+	// extendEvery limits how often activity extends a session.
+	extendEvery = time.Minute
+)
+
+// ErrInvalidCode means a sign-in code is unknown, used or expired.
+var ErrInvalidCode = errors.New("sign-in code is invalid or has expired")
+
+// Client is what the filter knows about who sent a request.
+type Client struct {
+	GroupID        int
+	Username       string // empty if not signed in
+	SignInRequired bool   // the group requires a sign-in and there is none
+}
+
+type session struct {
+	username string
+	groupID  int // 0 if the user has no group of their own
+	oidc     bool
+	expires  time.Time
+	hardEnd  time.Time // OIDC sessions are never extended past this
+}
+
+type identityState struct {
+	reloadMu sync.Mutex // held while talking to the database
+
+	mu        sync.Mutex
+	loaded    bool
+	sessions  map[netip.Addr]session
+	extended  map[netip.Addr]struct{} // active since the last refresh
+	required  map[int]bool            // groups that must sign in
+	loginURL  *url.URL
+	idle      time.Duration
+	refreshAt time.Time
+}
+
+// Client identifies the sender of a request by its address: a signed-in
+// user's own group wins, then the group of the network, then the default.
+func (e *Engine) Client(req *http.Request) Client {
+	addr, ok := clientAddr(req)
+	if !ok {
+		return Client{GroupID: DefaultGroupID}
+	}
+	e.refreshSessions()
+
+	client := Client{GroupID: e.networkGroup(addr)}
+	now := e.now()
+	s := &e.identity
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if current, ok := s.sessions[addr]; ok && now.Before(current.expires) {
+		client.Username = current.username
+		if current.groupID != 0 {
+			client.GroupID = current.groupID
+		}
+		// Browser sign-ins last while the device is active; RADIUS says for
+		// itself when a device leaves.
+		if current.oidc && s.idle-current.expires.Sub(now) >= extendEvery {
+			if until := earliest(now.Add(s.idle), current.hardEnd); until.After(current.expires) {
+				current.expires = until
+				s.sessions[addr] = current
+				s.extended[addr] = struct{}{}
+			}
+		}
+	}
+	client.SignInRequired = client.Username == "" && s.required[client.GroupID]
+	return client
+}
+
+// GroupID returns the filtering group of the client that sent req.
+func (e *Engine) GroupID(req *http.Request) int { return e.Client(req).GroupID }
+
+// LoginURL returns where browsers sign in, or nil if that is not set up.
+func (e *Engine) LoginURL() *url.URL {
+	e.refreshSessions()
+	s := &e.identity
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loginURL
+}
+
+// IsLoginServer reports whether u points at the sign-in service, which must
+// stay reachable for clients that have yet to sign in.
+func (e *Engine) IsLoginServer(u *url.URL) bool {
+	login := e.LoginURL()
+	return login != nil && strings.EqualFold(login.Hostname(), u.Hostname()) && portOf(login) == portOf(u)
+}
+
+func portOf(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	if u.Scheme == "http" {
+		return "80"
+	}
+	return "443"
+}
+
+// clientAddr returns the address of the client connection. Dual-stack
+// listeners report IPv4 clients as ::ffff:a.b.c.d, and stored addresses never
+// carry an IPv6 zone.
+func clientAddr(req *http.Request) (netip.Addr, bool) {
+	if req == nil {
+		return netip.Addr{}, false
+	}
+	client, err := netip.ParseAddrPort(req.RemoteAddr)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return client.Addr().Unmap().WithZone(""), true
+}
+
+func earliest(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+// LoadSessions reads sessions and sign-in settings from the database now.
+// Calling it at startup surfaces an outdated schema.
+func (e *Engine) LoadSessions() error {
+	e.identity.reloadMu.Lock()
+	defer e.identity.reloadMu.Unlock()
+	return e.reloadSessions()
+}
+
+// refreshSessions re-reads sessions when they are stale. During an outage the
+// known sessions stay in force until they expire.
+func (e *Engine) refreshSessions() {
+	s := &e.identity
+	stale := func() (stale, loaded bool) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return !e.now().Before(s.refreshAt), s.loaded
+	}
+	needed, loaded := stale()
+	if !needed {
+		return
+	}
+	if !loaded {
+		s.reloadMu.Lock() // first load: every caller needs the result
+	} else if !s.reloadMu.TryLock() {
+		return // someone else is refreshing
+	}
+	defer s.reloadMu.Unlock()
+	if needed, _ = stale(); needed {
+		_ = e.reloadSessions()
+	}
+}
+
+const (
+	extendQuery = `
+UPDATE client_sessions s
+SET expires_at = LEAST(now() + make_interval(mins => g.idle_minutes), s.started_at + make_interval(hours => g.max_hours))
+FROM sign_in_settings g
+WHERE s.source = 'oidc' AND s.ip = ANY($1::inet[])`
+
+	sessionsQuery = `
+SELECT host(s.ip), s.username, COALESCE(u.group_id, 0), s.source,
+       EXTRACT(EPOCH FROM s.expires_at - now())::float8,
+       EXTRACT(EPOCH FROM s.started_at + make_interval(hours => COALESCE(g.max_hours, 10)) - now())::float8
+FROM client_sessions s
+LEFT JOIN users u ON u.username = s.username
+LEFT JOIN sign_in_settings g ON TRUE
+WHERE s.expires_at > now()`
+
+	signInSettingsQuery = `SELECT COALESCE(login_url, ''), idle_minutes FROM sign_in_settings`
+	requireSignInQuery  = `SELECT id FROM groups WHERE require_sign_in`
+)
+
+// reloadSessions must be called with reloadMu held.
+func (e *Engine) reloadSessions() error {
+	s := &e.identity
+	s.mu.Lock()
+	extended := s.extended
+	s.extended = make(map[netip.Addr]struct{})
+	s.mu.Unlock()
+
+	next, err := e.querySessions(extended)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		for addr := range extended { // try again next time
+			s.extended[addr] = struct{}{}
+		}
+		s.refreshAt = e.now().Add(maxRetryDelay)
+		if e.logger != nil {
+			e.logger.Warn("Failed to load client sessions", "error", err, "keeping_previous_sessions", s.loaded)
+		}
+		return err
+	}
+	s.loaded = true
+	s.sessions, s.required, s.loginURL, s.idle = next.sessions, next.required, next.loginURL, next.idle
+	s.refreshAt = e.now().Add(sessionRefresh)
+	return nil
+}
+
+func (e *Engine) querySessions(extended map[netip.Addr]struct{}) (*identityState, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
+	defer cancel()
+
+	if len(extended) > 0 {
+		var ips pq.StringArray
+		for addr := range extended {
+			ips = append(ips, addr.String())
+		}
+		if _, err := e.db.ExecContext(ctx, extendQuery, ips); err != nil {
+			return nil, fmt.Errorf("extend sessions: %w", err)
+		}
+	}
+
+	next := &identityState{sessions: make(map[netip.Addr]session), required: make(map[int]bool)}
+	now := e.now()
+	err := e.queryRows(ctx, sessionsQuery, func(rows *sql.Rows) error {
+		var (
+			ip, username, source string
+			groupID              int
+			remaining, hardEnd   float64
+		)
+		if err := rows.Scan(&ip, &username, &groupID, &source, &remaining, &hardEnd); err != nil {
+			return err
+		}
+		addr, err := netip.ParseAddr(ip)
+		if err != nil {
+			return err
+		}
+		next.sessions[addr.Unmap()] = session{
+			username: username,
+			groupID:  groupID,
+			oidc:     source == "oidc",
+			expires:  now.Add(secondsToDuration(remaining)),
+			hardEnd:  now.Add(secondsToDuration(hardEnd)),
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("load sessions: %w", err)
+	}
+
+	err = e.queryRows(ctx, signInSettingsQuery, func(rows *sql.Rows) error {
+		var (
+			login string
+			idle  int
+		)
+		if err := rows.Scan(&login, &idle); err != nil {
+			return err
+		}
+		next.idle = time.Duration(idle) * time.Minute
+		if login != "" {
+			u, err := url.Parse(login)
+			if err != nil || u.Hostname() == "" {
+				return fmt.Errorf("login_url %q is not a valid URL", login)
+			}
+			next.loginURL = u
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("load sign-in settings: %w", err)
+	}
+
+	err = e.queryRows(ctx, requireSignInQuery, func(rows *sql.Rows) error {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		next.required[id] = true
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("load groups that require sign-in: %w", err)
+	}
+	return next, nil
+}
+
+func (e *Engine) queryRows(ctx context.Context, query string, scan func(*sql.Rows) error) error {
+	rows, err := e.db.QueryContext(ctx, query)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// HashSignInCode returns the form in which sign-in codes are stored.
+func HashSignInCode(code string) []byte {
+	sum := sha256.Sum256([]byte(code))
+	return sum[:]
+}
+
+const completeSignInQuery = `
+WITH code AS (
+    DELETE FROM sign_in_codes WHERE code_hash = $1 AND expires_at > now() RETURNING username
+)
+INSERT INTO client_sessions (ip, username, source, started_at, updated_at, expires_at)
+SELECT $2::inet, code.username, 'oidc', now(), now(),
+       now() + LEAST(make_interval(mins => g.idle_minutes), make_interval(hours => g.max_hours))
+FROM code, sign_in_settings g
+ON CONFLICT (ip) DO UPDATE SET
+    username = EXCLUDED.username, source = EXCLUDED.source, source_id = EXCLUDED.source_id,
+    started_at = EXCLUDED.started_at, updated_at = EXCLUDED.updated_at, expires_at = EXCLUDED.expires_at
+RETURNING username`
+
+// CompleteSignIn exchanges a one-time code from the sign-in service for a
+// session on the address req came from.
+func (e *Engine) CompleteSignIn(req *http.Request, code string) (username string, err error) {
+	addr, ok := clientAddr(req)
+	if !ok {
+		return "", errors.New("client address unknown")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
+	defer cancel()
+	err = e.db.QueryRowContext(ctx, completeSignInQuery, HashSignInCode(code), addr.String()).Scan(&username)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrInvalidCode
+	}
+	if err != nil {
+		return "", fmt.Errorf("complete sign-in: %w", err)
+	}
+	// Load it now, so that the browser's next request is recognised.
+	return username, e.LoadSessions()
+}
+
+// SignOut ends the browser sign-in on the address req came from.
+func (e *Engine) SignOut(req *http.Request) error {
+	addr, ok := clientAddr(req)
+	if !ok {
+		return errors.New("client address unknown")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
+	defer cancel()
+	if _, err := e.db.ExecContext(ctx, `DELETE FROM client_sessions WHERE source = 'oidc' AND ip = $1::inet`, addr.String()); err != nil {
+		return fmt.Errorf("sign out: %w", err)
+	}
+	return e.LoadSessions()
+}
+
+// IsSignInHost reports whether host, with or without a port, is SignInHost.
+func IsSignInHost(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return strings.EqualFold(strings.TrimSuffix(host, "."), SignInHost)
+}

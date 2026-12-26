@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // Schedule is one rule_schedules row: active between Start and End ("15:04"
@@ -38,6 +39,7 @@ type DB struct {
 	mu      sync.Mutex
 	rules   map[int64][]Rule
 	nets    map[string]int
+	signIn  SignIn
 	err     error
 	queries atomic.Int32
 }
@@ -64,6 +66,28 @@ func (d *DB) SetNetworks(networks map[string]int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.nets = networks
+}
+
+// SignIn is the canned content of the sign-in tables.
+type SignIn struct {
+	Sessions      []Session
+	LoginURL      string
+	IdleMinutes   int
+	RequireSignIn []int // groups
+}
+
+// Session is one client_sessions row joined with the user's group.
+type Session struct {
+	IP, Username, Source string
+	Group                int           // 0 if the user is not in the users table
+	Expires, HardEnd     time.Duration // from now
+}
+
+// SetSignIn replaces the content of the sign-in tables.
+func (d *DB) SetSignIn(s SignIn) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.signIn = s
 }
 
 // Queries reports how many rule queries have been run; network queries are
@@ -108,6 +132,11 @@ func (driverImpl) Open(dsn string) (driver.Conn, error) {
 type conn struct{ db *DB }
 
 func (c *conn) Prepare(query string) (driver.Stmt, error) {
+	for _, table := range []string{"client_sessions", "sign_in_settings", "require_sign_in"} {
+		if strings.Contains(query, table) {
+			return &signInStmt{stmt{db: c.db}, table}, nil
+		}
+	}
 	if strings.Contains(query, "group_networks") {
 		return &networkStmt{stmt{db: c.db}}, nil
 	}
@@ -153,6 +182,44 @@ func (s *stmt) Query(args []driver.Value) (driver.Rows, error) {
 		}
 	}
 	return &rows{columns: []string{"id", "type", "pattern", "action", "start", "end", "days_mask"}, data: out}, nil
+}
+
+// signInStmt serves the queries for sessions, settings and groups that
+// require sign-in, and accepts updates without applying them.
+type signInStmt struct {
+	stmt
+	table string
+}
+
+func (s *signInStmt) NumInput() int { return -1 }
+func (s *signInStmt) Exec([]driver.Value) (driver.Result, error) {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	return driver.RowsAffected(0), s.db.err
+}
+func (s *signInStmt) Query([]driver.Value) (driver.Rows, error) {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	if s.db.err != nil {
+		return nil, s.db.err
+	}
+	in := s.db.signIn
+	switch s.table {
+	case "client_sessions":
+		out := &rows{columns: []string{"ip", "username", "group", "source", "expires", "hard_end"}}
+		for _, c := range in.Sessions {
+			out.data = append(out.data, []driver.Value{c.IP, c.Username, int64(c.Group), c.Source, c.Expires.Seconds(), c.HardEnd.Seconds()})
+		}
+		return out, nil
+	case "sign_in_settings":
+		return &rows{columns: []string{"login_url", "idle"}, data: [][]driver.Value{{in.LoginURL, int64(in.IdleMinutes)}}}, nil
+	default:
+		out := &rows{columns: []string{"id"}}
+		for _, id := range in.RequireSignIn {
+			out.data = append(out.data, []driver.Value{int64(id)})
+		}
+		return out, nil
+	}
 }
 
 // networkStmt serves the group networks query: network, group id.

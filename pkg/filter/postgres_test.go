@@ -398,7 +398,7 @@ func TestPostgresNetworksChooseTheGroup(t *testing.T) {
 func TestPostgresGroupsMigration(t *testing.T) {
 	db := newSchemaDB(t)
 	addRule(t, db, "domain", "kept.example", "block", []int{1, 99}, [3]any{"00:00:00", "23:59:59.999999", 127})
-	if _, err := db.Exec(`DROP TABLE group_networks;
+	if _, err := db.Exec(`DROP TABLE users; DROP TABLE group_networks;
 		ALTER TABLE rule_groups DROP CONSTRAINT rule_groups_group_id_fkey;
 		DROP TABLE groups;`); err != nil {
 		t.Fatal(err)

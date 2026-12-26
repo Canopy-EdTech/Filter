@@ -8,7 +8,7 @@ CREATE TABLE access_log (
     id        BIGINT GENERATED ALWAYS AS IDENTITY,
     logged_at TIMESTAMPTZ NOT NULL,
     client_ip INET,
-    user_name TEXT,             -- always NULL until the filter has user sign-in
+    user_name TEXT,             -- NULL if nobody was signed in
     group_id  INTEGER NOT NULL, -- no foreign key: history outlives groups
     kind      TEXT NOT NULL CHECK (kind IN ('visit', 'prefetch', 'block', 'tunnel')),
     method    TEXT NOT NULL,

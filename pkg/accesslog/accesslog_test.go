@@ -70,7 +70,7 @@ func TestPostgresWritesEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().Truncate(time.Microsecond)
-	r.Record(Entry{Time: now, ClientIP: netip.MustParseAddr("10.0.0.1"), GroupID: 2, Kind: Block, Method: "GET",
+	r.Record(Entry{Time: now, ClientIP: netip.MustParseAddr("10.0.0.1"), GroupID: 2, Username: "ann@school.example", Kind: Block, Method: "GET",
 		Host: "x.example", URL: `https://x.example/?q="a,b"\{}` + "\x00\xff", Status: 403, Reason: "why"})
 	for i := 0; i < 2*batchSize; i++ {
 		r.Record(Entry{GroupID: 1, Kind: Visit, Method: "GET", Host: "y.example"})
@@ -87,7 +87,7 @@ func TestPostgresWritesEntries(t *testing.T) {
 		Scan(&at, &ip, &user, &group, &url, &status, &reason); err != nil {
 		t.Fatal(err)
 	}
-	if !at.Equal(now) || ip != "10.0.0.1" || user != nil || group != 2 || url != `https://x.example/?q="a,b"\{}`+"\uFFFD\uFFFD" || status != 403 || reason != "why" {
+	if !at.Equal(now) || ip != "10.0.0.1" || user == nil || *user != "ann@school.example" || group != 2 || url != `https://x.example/?q="a,b"\{}`+"\uFFFD\uFFFD" || status != 403 || reason != "why" {
 		t.Fatalf("got %v %q %v %d %q %d %q", at, ip, user, group, url, status, reason)
 	}
 	if err := db.QueryRow(`SELECT count(*) FROM access_log WHERE kind = 'visit' AND client_ip IS NULL AND url IS NULL AND status IS NULL`).Scan(&n); err != nil || n != 2*batchSize {
@@ -182,11 +182,12 @@ func TestPostgresRetention(t *testing.T) {
 	}
 }
 
-func TestMigrationMatchesSchema(t *testing.T) {
-	migration := pgtest.ReadSQL(t, "migrations/002_access_log.sql")
-	_, body, _ := strings.Cut(migration, "BEGIN;\n")
-	body, _, _ = strings.Cut(body, "\nCOMMIT;")
-	if !strings.Contains(pgtest.ReadSQL(t, "schema.sql"), strings.TrimSpace(body)) {
-		t.Fatal("002_access_log.sql and schema.sql have drifted apart")
+func TestMigrationsMatchSchema(t *testing.T) {
+	for _, name := range []string{"002_access_log.sql", "003_sign_in.sql"} {
+		_, body, _ := strings.Cut(pgtest.ReadSQL(t, "migrations/"+name), "BEGIN;\n")
+		body, _, _ = strings.Cut(body, "\nCOMMIT;")
+		if !strings.Contains(pgtest.ReadSQL(t, "schema.sql"), strings.TrimSpace(body)) {
+			t.Errorf("%s and schema.sql have drifted apart", name)
+		}
 	}
 }

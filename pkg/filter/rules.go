@@ -90,6 +90,7 @@ type Engine struct {
 	logger  *slog.Logger
 
 	networks networkState
+	identity identityState
 
 	mu     sync.RWMutex
 	groups map[int]*groupState

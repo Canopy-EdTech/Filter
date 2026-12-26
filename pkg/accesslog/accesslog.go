@@ -33,6 +33,7 @@ type Entry struct {
 	Time     time.Time
 	ClientIP netip.Addr // may be invalid if unknown
 	GroupID  int
+	Username string // empty if nobody was signed in
 	Kind     Kind
 	Method   string
 	Host     string
@@ -118,6 +119,7 @@ func (r *Recorder) Record(e Entry) {
 	e.Host = clean(e.Host, maxTextLength)
 	e.Method = clean(e.Method, maxTextLength)
 	e.Reason = clean(e.Reason, maxTextLength)
+	e.Username = clean(e.Username, maxTextLength)
 
 	select {
 	case r.queue <- e:
@@ -258,13 +260,13 @@ func (r *Recorder) write(batch []Entry) error {
 }
 
 const insertQuery = `
-INSERT INTO access_log (logged_at, client_ip, group_id, kind, method, host, url, status, reason)
-SELECT t, NULLIF(ip, '')::inet, g, k, m, h, NULLIF(u, ''), NULLIF(s, 0), NULLIF(r, '')
-FROM unnest($1::timestamptz[], $2::text[], $3::int[], $4::text[], $5::text[], $6::text[], $7::text[], $8::int[], $9::text[])
-     AS e(t, ip, g, k, m, h, u, s, r)`
+INSERT INTO access_log (logged_at, client_ip, group_id, kind, method, host, url, status, reason, user_name)
+SELECT t, NULLIF(ip, '')::inet, g, k, m, h, NULLIF(u, ''), NULLIF(s, 0), NULLIF(r, ''), NULLIF(n, '')
+FROM unnest($1::timestamptz[], $2::text[], $3::int[], $4::text[], $5::text[], $6::text[], $7::text[], $8::int[], $9::text[], $10::text[])
+     AS e(t, ip, g, k, m, h, u, s, r, n)`
 
 func (r *Recorder) insert(batch []Entry) error {
-	var times, ips, kinds, methods, hosts, urls, reasons pq.StringArray
+	var times, ips, kinds, methods, hosts, urls, reasons, users pq.StringArray
 	var groups, statuses pq.Int64Array
 	for _, e := range batch {
 		ip := ""
@@ -280,10 +282,11 @@ func (r *Recorder) insert(batch []Entry) error {
 		urls = append(urls, e.URL)
 		statuses = append(statuses, int64(e.Status))
 		reasons = append(reasons, e.Reason)
+		users = append(users, e.Username)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 	defer cancel()
-	_, err := r.db.ExecContext(ctx, insertQuery, times, ips, groups, kinds, methods, hosts, urls, statuses, reasons)
+	_, err := r.db.ExecContext(ctx, insertQuery, times, ips, groups, kinds, methods, hosts, urls, statuses, reasons, users)
 	return err
 }
 

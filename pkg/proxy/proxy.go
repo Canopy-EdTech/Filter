@@ -42,6 +42,11 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 		record(entry)
 	}
 
+	signIn := &signInServer{engine: blockingEngine, logger: logger}
+	if logger == nil {
+		signIn.logger = slog.New(slog.DiscardHandler)
+	}
+
 	// 1. HTTP/HTTPS Request Interception
 	p.OnRequest().DoFunc(func(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
 		// Prevent client browsers from using Encrypted Client Hello (ECH) or HTTP/2 framing bypasses
@@ -49,7 +54,22 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 		// permessage-deflate would make WebSocket payloads uninspectable.
 		req.Header.Del("Sec-WebSocket-Extensions")
 
+		if filter.IsSignInHost(req.URL.Host) {
+			ctx.UserData = uninspected{}
+			return req, signIn.serve(req)
+		}
+		if blockingEngine.IsLoginServer(req.URL) {
+			ctx.UserData = uninspected{}
+			return req, nil
+		}
+
 		decision, blockReason := blockingEngine.DecideWithReason(req)
+		// Accepted sites work without a sign-in, as they do over HTTPS; the
+		// identity provider's own pages depend on that.
+		if decision == filter.Inspect && blockingEngine.Client(req).SignInRequired {
+			ctx.UserData = uninspected{}
+			return req, signIn.challenge(req)
+		}
 		if decision != filter.Block {
 			decision, blockReason = blockingEngine.CheckWithReason(req)
 		}
@@ -61,7 +81,7 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 		}
 
 		reportBlock(req, blockReason)
-		ctx.UserData = locallyBlocked{}
+		ctx.UserData = uninspected{}
 		return req, renderBlockResponse(req, blockPage, blockReason)
 	})
 
@@ -70,8 +90,8 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 		if resp == nil || resp.Body == nil {
 			return resp
 		}
-		if _, blocked := ctx.UserData.(locallyBlocked); blocked {
-			return resp // our own block page, already reported
+		if _, skip := ctx.UserData.(uninspected); skip {
+			return resp
 		}
 
 		// Finite responses are recorded once scanned, as a visit or a block.
@@ -183,6 +203,13 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 		// the default group would open an unfiltered tunnel for everyone.
 		req.RemoteAddr = ctx.Req.RemoteAddr
 
+		if filter.IsSignInHost(host) {
+			return mitmConnect, host // answered by the proxy itself
+		}
+		if blockingEngine.IsLoginServer(req.URL) {
+			return &goproxy.ConnectAction{Action: goproxy.ConnectAccept}, host
+		}
+
 		decision, blockReason := blockingEngine.DecideWithReason(req)
 		switch decision {
 		case filter.Block:
@@ -210,9 +237,9 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 	}, nil
 }
 
-// locallyBlocked marks a request answered with the block page instead of
-// being sent upstream.
-type locallyBlocked struct{}
+// uninspected marks a request whose response is neither scanned nor recorded:
+// the proxy's own pages (blocks are already reported) and the sign-in service.
+type uninspected struct{}
 
 // maxRequestBodyInspect caps how much of a request payload is buffered for
 // keyword scanning. Larger bodies are forwarded without inspection.

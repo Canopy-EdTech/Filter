@@ -4,9 +4,7 @@
 package config
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
 	"time"
 )
 
@@ -56,16 +54,8 @@ func Default() Config {
 func Load(path string) (Config, error) {
 	cfg := Default()
 
-	f, err := os.Open(path)
-	if err != nil {
-		return cfg, fmt.Errorf("open config: %w", err)
-	}
-	defer f.Close()
-
-	dec := json.NewDecoder(f)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cfg); err != nil {
-		return cfg, fmt.Errorf("parse config %s: %w", path, err)
+	if err := Decode(path, &cfg); err != nil {
+		return cfg, err
 	}
 
 	if err := cfg.validate(); err != nil {
