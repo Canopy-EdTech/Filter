@@ -48,6 +48,26 @@ Low-level settings live in `config.json` (copy `config.example.json`; the real f
 | `database.url` | local Postgres | Postgres connection string |
 | `timezone` | `Local` | IANA zone (e.g. `Europe/Amsterdam`) that rule schedules are evaluated in |
 | `rule_refresh_interval` | `30s` | How often rules are re-read; edits in the database take effect within this time |
+| `group_networks` | `[]` | Which client networks belong to which filtering group (see below) |
+
+### Assigning clients to groups
+
+Each client's group is decided by the IP address it connects to the proxy from:
+
+```json
+"group_networks": [
+	{ "network": "10.20.0.0/16", "group_id": 2 },
+	{ "network": "10.20.5.0/24", "group_id": 3 }
+]
+```
+
+- The most specific matching network wins, so `10.20.5.7` is in group 3 here.
+- Clients outside every listed network are in group 1, so give group 1 your strictest rules.
+- Changes need a restart.
+- The proxy must see real client addresses. Behind NAT or a load balancer, all clients look like one address and share a group.
+- Request headers such as `X-Group-ID` have no effect on the group.
+
+### Schedules
 
 Schedule behavior:
 

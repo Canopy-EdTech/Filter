@@ -84,7 +84,7 @@ func newSchemaDB(t *testing.T) *sql.DB {
 // pgEngine builds an engine that evaluates schedules in UTC, so the tests do
 // not depend on the machine's timezone.
 func pgEngine(db *sql.DB, opts ...Option) *Engine {
-	return NewEngine(db, append([]Option{WithLocation(time.UTC)}, opts...)...)
+	return NewEngine(db, append([]Option{WithLocation(time.UTC), testNetworks}, opts...)...)
 }
 
 // testClock describes schedules relative to the current moment (UTC): windows
@@ -147,7 +147,7 @@ func (c testClock) activeTime() [3]any { return [3]any{c.activeStart, c.activeEn
 func blockedDomain(e *Engine, host string, group string) bool {
 	req := get("https://" + host + "/")
 	if group != "" {
-		req.Header.Set("X-Group-ID", group)
+		req.RemoteAddr = clientInGroup(group)
 	}
 	decision, _ := e.DecideWithReason(req)
 	return decision == Block

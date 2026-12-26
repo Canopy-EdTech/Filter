@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/netip"
 	"regexp"
 	"strings"
 	"sync"
@@ -88,6 +89,8 @@ type Engine struct {
 	refresh time.Duration
 	now     func() time.Time
 	logger  *slog.Logger
+	// networks maps client networks to group ids; read-only after NewEngine.
+	networks map[netip.Prefix]int
 
 	mu     sync.RWMutex
 	groups map[int]*groupState

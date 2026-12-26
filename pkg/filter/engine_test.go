@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -20,8 +21,17 @@ func rule(ruleType, pattern, action string) ruleRow {
 func newTestEngine(t *testing.T, rules map[int64][]ruleRow) (*Engine, *fakedb.DB) {
 	t.Helper()
 	db, fake := fakedb.New(t, rules)
-	return NewEngine(db), fake
+	return NewEngine(db, testNetworks), fake
 }
+
+// testNetworks puts 10.0.<group>.0/24 in each group the tests use.
+var testNetworks = WithGroupNetworks(map[netip.Prefix]int{
+	netip.MustParsePrefix("10.0.1.0/24"):  1,
+	netip.MustParsePrefix("10.0.2.0/24"):  2,
+	netip.MustParsePrefix("10.0.99.0/24"): 99,
+})
+
+func clientInGroup(group string) string { return "10.0." + group + ".7:50000" }
 
 func get(url string) *http.Request { return httptest.NewRequest(http.MethodGet, url, nil) }
 
@@ -376,12 +386,11 @@ func TestRulesAreScopedPerGroup(t *testing.T) {
 		{"", "two.example", Inspect},
 		{"2", "two.example", Block},
 		{"2", "one.example", Inspect},
-		{"not-a-number", "one.example", Block}, // invalid header falls back to default group
-		{"99", "one.example", Inspect},         // unknown group has no rules
+		{"99", "one.example", Inspect}, // unknown group has no rules
 	} {
 		req := get("https://" + tt.host + "/")
 		if tt.group != "" {
-			req.Header.Set("X-Group-ID", tt.group)
+			req.RemoteAddr = clientInGroup(tt.group)
 		}
 		if got, _ := e.DecideWithReason(req); got != tt.want {
 			t.Errorf("group %q host %s: decision = %v, want %v", tt.group, tt.host, got, tt.want)
@@ -400,7 +409,7 @@ func TestSlotsAreCachedPerGroup(t *testing.T) {
 	}
 
 	other := get("https://blocked.example/")
-	other.Header.Set("X-Group-ID", "2")
+	other.RemoteAddr = clientInGroup("2")
 	e.DecideWithReason(other)
 	if got := fake.Queries(); got != 2 {
 		t.Fatalf("queries = %d, want 2 after a different group", got)

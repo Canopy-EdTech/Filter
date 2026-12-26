@@ -76,7 +76,7 @@ func newScheduledEngine(t *testing.T, start time.Time, rules map[int64][]fakedb.
 	}
 	db, fake := fakedb.New(t, rules)
 	clock := &fakeClock{t: start}
-	base := []Option{WithClock(clock.Now), WithLocation(time.UTC), WithRefreshInterval(24 * time.Hour)}
+	base := []Option{testNetworks, WithClock(clock.Now), WithLocation(time.UTC), WithRefreshInterval(24 * time.Hour)}
 	return NewEngine(db, append(base, opts...)...), fake, clock
 }
 

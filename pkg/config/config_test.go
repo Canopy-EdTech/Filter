@@ -1,8 +1,10 @@
 package config
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -41,7 +43,7 @@ func TestLoadFullConfig(t *testing.T) {
 		Database:            Database{URL: "postgres://u:p@db:5432/x"},
 		TLS:                 TLS{CACertPath: "a.crt", CAKeyPath: "a.key"},
 	}
-	if cfg != want {
+	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("got %+v, want %+v", cfg, want)
 	}
 }
@@ -53,7 +55,7 @@ func TestLoadAppliesDefaultsForOmittedFields(t *testing.T) {
 	}
 	want := Default()
 	want.ListenAddr = ":1234"
-	if cfg != want {
+	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("got %+v, want %+v", cfg, want)
 	}
 }
@@ -70,7 +72,7 @@ func TestLoadPartialNestedObjectKeepsOtherDefaults(t *testing.T) {
 
 func TestLoadEmptyObjectIsDefault(t *testing.T) {
 	cfg, err := Load(writeConfig(t, `{}`))
-	if err != nil || cfg != Default() {
+	if err != nil || !reflect.DeepEqual(cfg, Default()) {
 		t.Fatalf("got %+v, %v", cfg, err)
 	}
 }
@@ -93,6 +95,10 @@ func TestLoadErrors(t *testing.T) {
 		{"bad log level", `{"log_level": "verbose"}`, "log_level"},
 		{"bad timezone", `{"timezone": "Mars/Olympus"}`, "timezone"},
 		{"empty timezone", `{"timezone": ""}`, "timezone"},
+		{"bad group network", `{"group_networks": [{"network": "10.0.0.1", "group_id": 2}]}`, "not a valid CIDR"},
+		{"mapped group network", `{"group_networks": [{"network": "::ffff:10.0.0.0/104", "group_id": 2}]}`, "plain IPv4"},
+		{"missing group id", `{"group_networks": [{"network": "10.0.0.0/8"}]}`, "group_id"},
+		{"duplicate group network", `{"group_networks": [{"network": "10.0.0.0/8", "group_id": 2}, {"network": "10.1.0.0/8", "group_id": 3}]}`, "listed twice"},
 		{"bad refresh interval", `{"rule_refresh_interval": "soon"}`, "rule_refresh_interval"},
 		{"zero refresh interval", `{"rule_refresh_interval": "0s"}`, "must be positive"},
 		{"negative refresh interval", `{"rule_refresh_interval": "-5s"}`, "must be positive"},
@@ -149,5 +155,17 @@ func TestLocationAndRefreshInterval(t *testing.T) {
 	}
 	if d, _ := def.RefreshInterval(); d != 30*time.Second {
 		t.Fatalf("default interval = %v", d)
+	}
+}
+
+func TestClientGroups(t *testing.T) {
+	cfg, err := Load(writeConfig(t, `{"group_networks": [{"network": "10.20.0.0/16", "group_id": 2}, {"network": "fd00::/8", "group_id": 3}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups, err := cfg.ClientGroups()
+	if err != nil || len(groups) != 2 ||
+		groups[netip.MustParsePrefix("10.20.0.0/16")] != 2 || groups[netip.MustParsePrefix("fd00::/8")] != 3 {
+		t.Fatalf("groups = %v, %v", groups, err)
 	}
 }

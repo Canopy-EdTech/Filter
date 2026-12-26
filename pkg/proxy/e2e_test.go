@@ -71,11 +71,11 @@ func defaultE2ERules() map[int64][]fakedb.Rule {
 	}
 }
 
-func newHarness(t *testing.T, rules map[int64][]fakedb.Rule) *harness {
+func newHarness(t *testing.T, rules map[int64][]fakedb.Rule, opts ...filter.Option) *harness {
 	t.Helper()
 
 	db, _ := fakedb.New(t, rules)
-	engine := filter.NewEngine(db)
+	engine := filter.NewEngine(db, opts...)
 
 	pagePath := filepath.Join(t.TempDir(), "blockpage.html")
 	if err := os.WriteFile(pagePath, []byte("<html>BLOCKED host={{.Host}} reason={{.Reason}}</html>"), 0o600); err != nil {

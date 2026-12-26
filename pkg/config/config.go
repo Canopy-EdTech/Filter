@@ -6,6 +6,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"time"
 )
@@ -19,9 +20,17 @@ type Config struct {
 	Timezone string `json:"timezone"`
 	// RuleRefreshInterval is how often rules are re-read from the database
 	// (a Go duration such as "30s"); edits take effect within this time.
-	RuleRefreshInterval string   `json:"rule_refresh_interval"`
-	Database            Database `json:"database"`
-	TLS                 TLS      `json:"tls"`
+	RuleRefreshInterval string `json:"rule_refresh_interval"`
+	// GroupNetworks assigns clients to filtering groups by source network.
+	// Clients outside every network use the default group (1).
+	GroupNetworks []GroupNetwork `json:"group_networks"`
+	Database      Database       `json:"database"`
+	TLS           TLS            `json:"tls"`
+}
+
+type GroupNetwork struct {
+	Network string `json:"network"` // CIDR, e.g. "10.20.0.0/16"
+	GroupID int    `json:"group_id"`
 }
 
 type Database struct {
@@ -98,7 +107,33 @@ func (c Config) RefreshInterval() (time.Duration, error) {
 	return d, nil
 }
 
+// ClientGroups returns the group id for each configured client network.
+func (c Config) ClientGroups() (map[netip.Prefix]int, error) {
+	groups := make(map[netip.Prefix]int, len(c.GroupNetworks))
+	for i, g := range c.GroupNetworks {
+		network, err := netip.ParsePrefix(g.Network)
+		if err != nil {
+			return nil, fmt.Errorf("group_networks[%d]: network %q is not a valid CIDR range: %w", i, g.Network, err)
+		}
+		if network.Addr().Is4In6() {
+			return nil, fmt.Errorf("group_networks[%d]: write %q as a plain IPv4 range", i, g.Network)
+		}
+		if g.GroupID <= 0 {
+			return nil, fmt.Errorf("group_networks[%d]: group_id must be a positive number", i)
+		}
+		network = network.Masked()
+		if _, ok := groups[network]; ok {
+			return nil, fmt.Errorf("group_networks[%d]: network %s is listed twice", i, network)
+		}
+		groups[network] = g.GroupID
+	}
+	return groups, nil
+}
+
 func (c Config) validate() error {
+	if _, err := c.ClientGroups(); err != nil {
+		return err
+	}
 	if _, err := c.Location(); err != nil {
 		return err
 	}

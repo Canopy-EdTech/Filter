@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 )
 
@@ -37,9 +36,6 @@ const (
 	Inspect
 )
 
-// DefaultGroupID is used when a request carries no group identity.
-const DefaultGroupID = 1
-
 func (e *Engine) Decide(req *http.Request) Decision {
 	decision, _ := e.DecideWithReason(req)
 	return decision
@@ -50,7 +46,7 @@ func (e *Engine) Decide(req *http.Request) Decision {
 // and looks the host up in the cached domain map.
 func (e *Engine) DecideWithReason(req *http.Request) (Decision, BlockReason) {
 	host := extractCleanHost(req)
-	groupID := resolveGroupID(req)
+	groupID := e.resolveGroupID(req)
 
 	slot, err := e.getSlot(groupID)
 	if err != nil {
@@ -183,7 +179,7 @@ func (e *Engine) KeywordMatchRequest(req *http.Request, data []byte) (loc []int,
 }
 
 func (e *Engine) keywordMatch(req *http.Request, data []byte) (loc []int, found bool) {
-	slot, err := e.getSlot(resolveGroupID(req))
+	slot, err := e.getSlot(e.resolveGroupID(req))
 	if err != nil || slot.Keywords == nil {
 		return nil, false
 	}
@@ -219,21 +215,6 @@ func actionToDecision(action string) Decision {
 	default:
 		return Inspect
 	}
-}
-
-// resolveGroupID maps a request to its filtering group. There is no
-// authentication layer yet, so callers may supply X-Group-ID; otherwise
-// requests fall back to DefaultGroupID.
-func resolveGroupID(req *http.Request) int {
-	if req == nil {
-		return DefaultGroupID
-	}
-	if v := req.Header.Get("X-Group-ID"); v != "" {
-		if id, err := strconv.Atoi(v); err == nil {
-			return id
-		}
-	}
-	return DefaultGroupID
 }
 
 // Helper: Extracts host without port numbers or trailing dots

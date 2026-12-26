@@ -57,9 +57,14 @@ func main() {
 		logger.Error("Invalid rule refresh interval", "error", err)
 		os.Exit(1)
 	}
+	groupNetworks, err := cfg.ClientGroups()
+	if err != nil {
+		logger.Error("Invalid group networks", "error", err)
+		os.Exit(1)
+	}
 	logger.Info("Rule schedules use timezone", "timezone", loc.String(), "rule_refresh_interval", refresh.String(), "local_time", time.Now().In(loc).Format(time.RFC3339))
 
-	blockingEngine := filter.NewEngine(db, filter.WithLocation(loc), filter.WithRefreshInterval(refresh), filter.WithLogger(logger))
+	blockingEngine := filter.NewEngine(db, filter.WithLocation(loc), filter.WithRefreshInterval(refresh), filter.WithLogger(logger), filter.WithGroupNetworks(groupNetworks))
 
 	ca, err := tls.LoadX509KeyPair(cfg.TLS.CACertPath, cfg.TLS.CAKeyPath)
 	if err != nil {

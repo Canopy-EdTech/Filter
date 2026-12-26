@@ -139,11 +139,14 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 	})
 
 	// 3. CONNECT / TLS Handshake Handling
-	p.OnRequest().HandleConnectFunc(func(host string, _ *goproxy.ProxyCtx) (*goproxy.ConnectAction, string) {
+	p.OnRequest().HandleConnectFunc(func(host string, ctx *goproxy.ProxyCtx) (*goproxy.ConnectAction, string) {
 		req, err := http.NewRequest(http.MethodConnect, "https://"+host, nil)
 		if err != nil {
 			return &goproxy.ConnectAction{Action: goproxy.ConnectReject}, host
 		}
+		// The client address decides the group; without it an accept rule for
+		// the default group would open an unfiltered tunnel for everyone.
+		req.RemoteAddr = ctx.Req.RemoteAddr
 
 		decision, blockReason := blockingEngine.DecideWithReason(req)
 		switch decision {
