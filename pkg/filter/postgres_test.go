@@ -1,16 +1,11 @@
 package filter
 
 import (
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
-	"net/url"
-	"os"
-	"strings"
 	"testing"
 	"time"
 
-	_ "github.com/lib/pq"
+	"github.com/Canopy-EdTech/Filter/internal/pgtest"
 )
 
 // These tests run the real rules query and db/schema.sql against Postgres.
@@ -22,62 +17,12 @@ import (
 //
 // Each test works in its own throwaway schema, so existing data is untouched.
 
-func readSQL(t *testing.T, name string) string {
-	t.Helper()
-	data, err := os.ReadFile("../../db/" + name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(data)
-}
+func readSQL(t *testing.T, name string) string { return pgtest.ReadSQL(t, name) }
 
-// newSchemaDB creates an isolated schema, applies db/schema.sql to it, and
-// returns a connection pool whose search_path points at that schema.
+// newSchemaDB is pgtest.NewDB plus the groups and networks these tests use.
 func newSchemaDB(t *testing.T) *sql.DB {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set; skipping Postgres tests")
-	}
-
-	admin, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { admin.Close() })
-	if err := admin.Ping(); err != nil {
-		t.Fatalf("cannot reach TEST_DATABASE_URL: %v", err)
-	}
-
-	suffix := make([]byte, 6)
-	rand.Read(suffix)
-	schema := "filter_test_" + hex.EncodeToString(suffix)
-	if _, err := admin.Exec("CREATE SCHEMA " + schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { admin.Exec("DROP SCHEMA " + schema + " CASCADE") })
-
-	u, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	q := u.Query()
-	q.Set("search_path", schema)
-	u.RawQuery = q.Encode()
-
-	db, err := sql.Open("postgres", u.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-
-	var path string
-	if err := db.QueryRow("SHOW search_path").Scan(&path); err != nil || !strings.Contains(path, schema) {
-		t.Fatalf("search_path = %q (err %v), want %s", path, err, schema)
-	}
-	if _, err := db.Exec(readSQL(t, "schema.sql")); err != nil {
-		t.Fatalf("apply schema.sql: %v", err)
-	}
+	db := pgtest.NewDB(t)
 	// Group 1 comes from the schema; the tests also use groups 2 and 99.
 	if _, err := db.Exec("INSERT INTO groups (id, name) VALUES (2, 'Two'), (99, 'Ninety-nine')"); err != nil {
 		t.Fatal(err)

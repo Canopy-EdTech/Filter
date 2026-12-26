@@ -68,11 +68,29 @@ SELECT '10.20.0.0/16', id FROM groups WHERE name = 'Staff';
 
 ### Database setup
 
-New databases only need `db/schema.sql`. Databases created before the `groups` table existed need the migration, before the filter is upgraded:
+New databases only need `db/schema.sql`. Older databases need the migrations they are missing, in order, before the filter is upgraded:
 
 ```bash
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/001_groups.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/002_access_log.sql
 ```
+
+### Browsing history
+
+The filter writes to the `access_log` table. `kind` is one of:
+
+| Kind | Meaning |
+|---|---|
+| `visit` | A page opened in a tab. Images, scripts, frames and background calls are not logged. |
+| `prefetch` | A page the browser loaded in advance; it may never have been seen. |
+| `block` | Any blocked request, with the rule that matched in `reason`. |
+| `tunnel` | A connection to an accepted HTTPS site. Only the host is known, and repeats within 10 minutes are logged once. |
+
+- Entries identify a client by IP address. `user_name` stays empty until the filter supports sign-in.
+- Logs are kept for 365 days. Change it with `UPDATE log_settings SET retention_days = 90;`. **Lowering it permanently deletes older logs**, within the hour.
+- Values of secret-looking URL parameters (tokens, passwords, codes) are replaced by `REDACTED`. Search terms are kept. Secrets in the path of a URL can't be recognised and are stored.
+- Sites that load content without opening a new page, such as YouTube, only show the first page.
+- Entries are written in the background. If the database is down for long enough to fill the queue (50,000 entries), new ones are dropped and counted in `access_log_gaps`. Queued entries are lost if the filter stops during the outage.
 
 ### Schedules
 
@@ -92,7 +110,7 @@ Schedule behavior:
 go test ./...
 ```
 
-The Postgres tests in `pkg/filter` run the real rules query and `db/schema.sql`, and are skipped unless `TEST_DATABASE_URL` is set. Each test works in its own temporary schema, so any database you point it at is left untouched, but use a throwaway one:
+The Postgres tests in `pkg/filter` and `pkg/accesslog` run the real queries and `db/schema.sql`, and are skipped unless `TEST_DATABASE_URL` is set. Each test works in its own temporary schema, so any database you point it at is left untouched, but use a throwaway one:
 
 ```bash
 docker run --rm -d --name canopy-test-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=canopy_test -p 54329:5432 postgres:17

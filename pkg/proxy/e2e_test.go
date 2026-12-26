@@ -58,6 +58,7 @@ type harness struct {
 	proxyURL  *url.URL
 	client    *http.Client
 	logs      *syncBuffer
+	history   *fakeRecorder
 	pagePath  string
 	pageCheck string
 }
@@ -86,12 +87,13 @@ func newHarness(t *testing.T, rules map[int64][]fakedb.Rule, networks ...map[str
 	}
 
 	logs := &syncBuffer{}
+	history := &fakeRecorder{}
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	mitm := &goproxy.ConnectAction{
 		Action:    goproxy.ConnectMitm,
 		TLSConfig: goproxy.TLSConfigFromCA(&goproxy.GoproxyCa),
 	}
-	srv, err := NewServer("", engine, logger, mitm, pagePath)
+	srv, err := NewServer("", engine, logger, mitm, pagePath, history)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,6 +109,7 @@ func newHarness(t *testing.T, rules map[int64][]fakedb.Rule, networks ...map[str
 		proxy:    ps,
 		proxyURL: proxyURL,
 		logs:     logs,
+		history:  history,
 		pagePath: pagePath,
 		client: &http.Client{
 			Timeout: 10 * time.Second,

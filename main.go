@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"database/sql"
 	"flag"
@@ -8,9 +9,12 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 	_ "time/tzdata" // embed the zone database so timezone names work in minimal containers
 
+	"github.com/Canopy-EdTech/Filter/pkg/accesslog"
 	"github.com/Canopy-EdTech/Filter/pkg/config"
 	"github.com/Canopy-EdTech/Filter/pkg/filter"
 	"github.com/Canopy-EdTech/Filter/pkg/proxy"
@@ -65,6 +69,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	recorder, err := accesslog.New(db, logger)
+	if err != nil {
+		logger.Error("Failed to prepare the access log; existing databases need db/migrations/002_access_log.sql", "error", err)
+		os.Exit(1)
+	}
+	defer recorder.Close()
+
 	ca, err := tls.LoadX509KeyPair(cfg.TLS.CACertPath, cfg.TLS.CAKeyPath)
 	if err != nil {
 		logger.Error("Failed to load MITM CA; run utils/generatecerts.sh first", "error", err)
@@ -77,14 +88,28 @@ func main() {
 
 	logger.Info("Starting proxy...")
 
-	server, err := proxy.NewServer(cfg.ListenAddr, blockingEngine, logger, mitmConnect, cfg.BlockPagePath)
+	server, err := proxy.NewServer(cfg.ListenAddr, blockingEngine, logger, mitmConnect, cfg.BlockPagePath, recorder)
 	if err != nil {
 		logger.Error("Failed to load block page", "error", err)
 		os.Exit(1)
 	}
 
+	// On shutdown, finish requests in progress so their log entries are saved.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdownCtx)
+	}()
+
 	logger.Info("Proxy online and listening", "addr", cfg.ListenAddr)
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		logger.Error("Proxy server failed to run", "error", err)
+		stop()
 	}
+	<-stopped
 }

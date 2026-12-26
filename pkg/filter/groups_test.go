@@ -22,7 +22,7 @@ func TestResolveGroupID(t *testing.T) {
 			t.Errorf("client %q: group %d, want %d", remote, got, want)
 		}
 	}
-	if got := e.resolveGroupID(nil); got != DefaultGroupID {
+	if got := e.GroupID(nil); got != DefaultGroupID {
 		t.Errorf("nil request: group %d", got)
 	}
 }
@@ -31,7 +31,7 @@ func groupOf(e *Engine, remote string) int {
 	req := get("https://x.example/")
 	req.RemoteAddr = remote
 	req.Header.Set("X-Group-ID", "99") // must never matter
-	return e.resolveGroupID(req)
+	return e.GroupID(req)
 }
 
 func TestNetworkEditsAndOutages(t *testing.T) {

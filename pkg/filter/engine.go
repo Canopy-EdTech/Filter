@@ -46,7 +46,7 @@ func (e *Engine) Decide(req *http.Request) Decision {
 // and looks the host up in the cached domain map.
 func (e *Engine) DecideWithReason(req *http.Request) (Decision, BlockReason) {
 	host := extractCleanHost(req)
-	groupID := e.resolveGroupID(req)
+	groupID := e.GroupID(req)
 
 	slot, err := e.getSlot(groupID)
 	if err != nil {
@@ -179,7 +179,7 @@ func (e *Engine) KeywordMatchRequest(req *http.Request, data []byte) (loc []int,
 }
 
 func (e *Engine) keywordMatch(req *http.Request, data []byte) (loc []int, found bool) {
-	slot, err := e.getSlot(e.resolveGroupID(req))
+	slot, err := e.getSlot(e.GroupID(req))
 	if err != nil || slot.Keywords == nil {
 		return nil, false
 	}

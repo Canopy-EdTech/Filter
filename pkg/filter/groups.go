@@ -32,11 +32,11 @@ func (e *Engine) LoadNetworks() error {
 	return e.reloadNetworks(e.now())
 }
 
-// resolveGroupID maps a request to its filtering group using the address of
+// GroupID maps a request to its filtering group using the address of
 // the client connection; the most specific network wins. Request headers are
 // deliberately not consulted: clients control them, so they could pick a less
 // restricted group.
-func (e *Engine) resolveGroupID(req *http.Request) int {
+func (e *Engine) GroupID(req *http.Request) int {
 	if req == nil {
 		return DefaultGroupID
 	}

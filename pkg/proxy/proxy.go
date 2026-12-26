@@ -14,19 +14,36 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Canopy-EdTech/Filter/pkg/accesslog"
 	"github.com/Canopy-EdTech/Filter/pkg/filter"
 	"github.com/elazarl/goproxy"
 )
 
-func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, mitmConnect *goproxy.ConnectAction, blockPagePath string) (*http.Server, error) {
+func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, mitmConnect *goproxy.ConnectAction, blockPagePath string, recorder Recorder) (*http.Server, error) {
 	p := goproxy.NewProxyHttpServer()
 	blockPage, err := template.ParseFiles(blockPagePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load block page template: %w", err)
 	}
 
+	record := func(entry accesslog.Entry) {
+		if recorder != nil {
+			recorder.Record(entry)
+		}
+	}
+	reportBlock := func(req *http.Request, reason filter.BlockReason) {
+		logBlock(logger, req.URL.Hostname(), reason)
+		if isPreflight(req) {
+			return // the real request follows and is recorded instead
+		}
+		entry := newEntry(blockingEngine, req, accesslog.Block)
+		entry.Status = http.StatusForbidden
+		entry.Reason = reason.AdminReason
+		record(entry)
+	}
+
 	// 1. HTTP/HTTPS Request Interception
-	p.OnRequest().DoFunc(func(req *http.Request, _ *goproxy.ProxyCtx) (*http.Request, *http.Response) {
+	p.OnRequest().DoFunc(func(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
 		// Prevent client browsers from using Encrypted Client Hello (ECH) or HTTP/2 framing bypasses
 		req.Header.Del("Accept-Encoding") // Forces plain text or simple gzip encoding
 		// permessage-deflate would make WebSocket payloads uninspectable.
@@ -43,21 +60,35 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 			return req, nil
 		}
 
-		logBlock(logger, req.URL.Hostname(), blockReason)
+		reportBlock(req, blockReason)
+		ctx.UserData = locallyBlocked{}
 		return req, renderBlockResponse(req, blockPage, blockReason)
 	})
 
 	// 2. Response Body/Keyword Interception
-	p.OnResponse().DoFunc(func(resp *http.Response, _ *goproxy.ProxyCtx) *http.Response {
+	p.OnResponse().DoFunc(func(resp *http.Response, ctx *goproxy.ProxyCtx) *http.Response {
 		if resp == nil || resp.Body == nil {
 			return resp
+		}
+		if _, blocked := ctx.UserData.(locallyBlocked); blocked {
+			return resp // our own block page, already reported
+		}
+
+		// Finite responses are recorded once scanned, as a visit or a block.
+		// Everything else is recorded as it starts.
+		recordVisit := func() {
+			if kind, ok := pageVisit(ctx.Req, resp); ok {
+				entry := newEntry(blockingEngine, ctx.Req, kind)
+				entry.Status = resp.StatusCode
+				record(entry)
+			}
 		}
 
 		// Streaming and WebSocket filters block mid-body, after the response
 		// has started, so they report the block through this callback.
 		onBlock := func(reason filter.BlockReason) {
 			if resp.Request != nil {
-				logBlock(logger, resp.Request.URL.Hostname(), reason)
+				reportBlock(resp.Request, reason)
 			}
 		}
 
@@ -81,10 +112,12 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 		// FIX 2: Only inspect text/HTML content (skips media, binaries, fonts)
 		contentType := resp.Header.Get("Content-Type")
 		if !isTextContentType(contentType) {
+			recordVisit()
 			return resp
 		}
 
 		if isStreamingResponse(resp) {
+			recordVisit()
 			resp.Body = &streamingFilter{reader: resp.Body, engine: blockingEngine, resp: resp, onBlock: onBlock}
 			return resp
 		}
@@ -104,7 +137,7 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 			return blockingEngine.CheckResponseWithReason(resp, b)
 		})
 		if decision == filter.Block && resp.Request != nil {
-			logBlock(logger, resp.Request.URL.Hostname(), blockReason)
+			reportBlock(resp.Request, blockReason)
 
 			// Render a clean local 403 response
 			blocked := renderBlockResponse(resp.Request, blockPage, blockReason)
@@ -129,6 +162,8 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 			resp.Header.Del("Content-Encoding") // Clear compression headers since we're serving plain HTML
 
 			rawBody = blockedBody
+		} else {
+			recordVisit()
 		}
 
 		// Re-assign body buffer for downstream delivery
@@ -151,6 +186,7 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 		decision, blockReason := blockingEngine.DecideWithReason(req)
 		switch decision {
 		case filter.Block:
+			// Recorded when the request inside the tunnel is blocked.
 			logBlock(logger, host, blockReason)
 			// Return MITM so goproxy can complete the TLS handshake and serve
 			// your 403 HTML block page inside OnRequest/OnResponse.
@@ -160,6 +196,7 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 			if logger != nil {
 				logger.Info("Allowed CONNECT without decryption", "host", host)
 			}
+			record(newEntry(blockingEngine, req, accesslog.Tunnel))
 			return &goproxy.ConnectAction{Action: goproxy.ConnectAccept}, host
 
 		default:
@@ -172,6 +209,10 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 		Handler: p,
 	}, nil
 }
+
+// locallyBlocked marks a request answered with the block page instead of
+// being sent upstream.
+type locallyBlocked struct{}
 
 // maxRequestBodyInspect caps how much of a request payload is buffered for
 // keyword scanning. Larger bodies are forwarded without inspection.
