@@ -75,8 +75,9 @@ func newScheduledEngine(t *testing.T, start time.Time, rules map[int64][]fakedb.
 		t.Fatal("test calendar is wrong: 2026-10-05 should be a Monday")
 	}
 	db, fake := fakedb.New(t, rules)
+	fake.SetNetworks(testNetworks)
 	clock := &fakeClock{t: start}
-	base := []Option{testNetworks, WithClock(clock.Now), WithLocation(time.UTC), WithRefreshInterval(24 * time.Hour)}
+	base := []Option{WithClock(clock.Now), WithLocation(time.UTC), WithRefreshInterval(24 * time.Hour)}
 	return NewEngine(db, append(base, opts...)...), fake, clock
 }
 

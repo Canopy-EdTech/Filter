@@ -78,13 +78,22 @@ func newSchemaDB(t *testing.T) *sql.DB {
 	if _, err := db.Exec(readSQL(t, "schema.sql")); err != nil {
 		t.Fatalf("apply schema.sql: %v", err)
 	}
+	// Group 1 comes from the schema; the tests also use groups 2 and 99.
+	if _, err := db.Exec("INSERT INTO groups (id, name) VALUES (2, 'Two'), (99, 'Ninety-nine')"); err != nil {
+		t.Fatal(err)
+	}
+	for network, group := range testNetworks {
+		if _, err := db.Exec("INSERT INTO group_networks (network, group_id) VALUES ($1, $2)", network, group); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return db
 }
 
 // pgEngine builds an engine that evaluates schedules in UTC, so the tests do
 // not depend on the machine's timezone.
 func pgEngine(db *sql.DB, opts ...Option) *Engine {
-	return NewEngine(db, append([]Option{WithLocation(time.UTC), testNetworks}, opts...)...)
+	return NewEngine(db, append([]Option{WithLocation(time.UTC)}, opts...)...)
 }
 
 // testClock describes schedules relative to the current moment (UTC): windows
@@ -254,6 +263,13 @@ func TestPostgresConstraints(t *testing.T) {
 		{"unknown action", "INSERT INTO rules (type, pattern, action) VALUES ('domain', 'x', 'allow')"},
 		{"null pattern", "INSERT INTO rules (type, pattern, action) VALUES ('domain', NULL, 'block')"},
 		{"orphan group row", "INSERT INTO rule_groups (rule_id, group_id) VALUES (9999, 1)"},
+		{"rule in unknown group", "WITH r AS (INSERT INTO rules (type, pattern, action) VALUES ('domain', 'x', 'block') RETURNING id) INSERT INTO rule_groups (rule_id, group_id) SELECT id, 12345 FROM r"},
+		{"network in unknown group", "INSERT INTO group_networks (network, group_id) VALUES ('10.9.0.0/16', 12345)"},
+		{"duplicate network", "INSERT INTO group_networks (network, group_id) VALUES ('10.0.1.0/24', 2)"},
+		{"network with host bits", "INSERT INTO group_networks (network, group_id) VALUES ('10.9.0.1/16', 1)"},
+		{"ipv4-mapped network", "INSERT INTO group_networks (network, group_id) VALUES ('::ffff:10.0.0.0/104', 1)"},
+		{"deleting a group in use", "DELETE FROM groups WHERE id = 2"},
+		{"duplicate group name", "INSERT INTO groups (name) VALUES ('Default')"},
 		{"orphan schedule row", "INSERT INTO rule_schedules (rule_id, start_time, end_time, days_mask) VALUES (9999, '00:00', '01:00', 1)"},
 	}
 	for _, tt := range bad {
@@ -412,5 +428,52 @@ func TestPostgresOvernightWindowRoundTrip(t *testing.T) {
 		if got := blockedDomain(e, "night.example", ""); got != tt.want {
 			t.Errorf("at %s: blocked = %v, want %v", tt.at.Format("Mon 15:04:05"), got, tt.want)
 		}
+	}
+}
+
+func TestPostgresNetworksChooseTheGroup(t *testing.T) {
+	db := newSchemaDB(t)
+	if _, err := db.Exec("INSERT INTO group_networks (network, group_id) VALUES ('10.20.0.0/16', 2), ('10.20.5.9', 99), ('fd00::/8', 2)"); err != nil {
+		t.Fatal(err)
+	}
+	e := pgEngine(db)
+	if err := e.LoadNetworks(); err != nil {
+		t.Fatal(err)
+	}
+	for remote, want := range map[string]int{
+		"10.20.1.1:1": 2, "10.20.5.9:1": 99, "[fd00::1]:1": 2, "192.0.2.1:1": DefaultGroupID,
+	} {
+		if got := groupOf(e, remote); got != want {
+			t.Errorf("client %s: group %d, want %d", remote, got, want)
+		}
+	}
+}
+
+// Undo the groups change to get the previous schema, then migrate it.
+func TestPostgresGroupsMigration(t *testing.T) {
+	db := newSchemaDB(t)
+	addRule(t, db, "domain", "kept.example", "block", []int{1, 99}, [3]any{"00:00:00", "23:59:59.999999", 127})
+	if _, err := db.Exec(`DROP TABLE group_networks;
+		ALTER TABLE rule_groups DROP CONSTRAINT rule_groups_group_id_fkey;
+		DROP TABLE groups;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := pgEngine(db).LoadNetworks(); err == nil {
+		t.Fatal("an unmigrated database should be reported")
+	}
+
+	if _, err := db.Exec(readSQL(t, "migrations/001_groups.sql")); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	e := pgEngine(db)
+	if err := e.LoadNetworks(); err != nil {
+		t.Fatal(err)
+	}
+	if !blockedDomain(e, "kept.example", "") {
+		t.Error("existing rule lost")
+	}
+	var id int
+	if err := db.QueryRow("INSERT INTO groups (name) VALUES ('New') RETURNING id").Scan(&id); err != nil || id != 100 {
+		t.Errorf("next group id = %d (err %v), want 100", id, err)
 	}
 }

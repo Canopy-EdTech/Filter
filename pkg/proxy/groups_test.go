@@ -3,7 +3,6 @@ package proxy
 import (
 	"io"
 	"net/http"
-	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +20,7 @@ func newGroup2Harness(t *testing.T) *harness {
 			{Type: "domain", Pattern: "localhost", Action: "block"},
 			{Type: "keyword", Pattern: keyword, Action: "block"},
 		},
-	}, filter.WithGroupNetworks(map[netip.Prefix]int{netip.MustParsePrefix("127.0.0.0/8"): 2}))
+	}, map[string]int{"127.0.0.0/8": 2})
 }
 
 var claimDefaultGroup = map[string]string{"X-Group-ID": "1"}

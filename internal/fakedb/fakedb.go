@@ -37,6 +37,7 @@ type Rule struct {
 type DB struct {
 	mu      sync.Mutex
 	rules   map[int64][]Rule
+	nets    map[string]int
 	err     error
 	queries atomic.Int32
 }
@@ -58,7 +59,15 @@ func (d *DB) SetRules(group int64, rules []Rule) {
 	d.rules[group] = rules
 }
 
-// Queries reports how many rule queries have been run.
+// SetNetworks replaces the client networks (CIDR to group id).
+func (d *DB) SetNetworks(networks map[string]int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.nets = networks
+}
+
+// Queries reports how many rule queries have been run; network queries are
+// not counted.
 func (d *DB) Queries() int { return int(d.queries.Load()) }
 
 var (
@@ -98,9 +107,14 @@ func (driverImpl) Open(dsn string) (driver.Conn, error) {
 
 type conn struct{ db *DB }
 
-func (c *conn) Prepare(string) (driver.Stmt, error) { return &stmt{db: c.db}, nil }
-func (c *conn) Close() error                        { return nil }
-func (c *conn) Begin() (driver.Tx, error)           { return nil, errors.New("fakedb: transactions unsupported") }
+func (c *conn) Prepare(query string) (driver.Stmt, error) {
+	if strings.Contains(query, "group_networks") {
+		return &networkStmt{stmt{db: c.db}}, nil
+	}
+	return &stmt{db: c.db}, nil
+}
+func (c *conn) Close() error              { return nil }
+func (c *conn) Begin() (driver.Tx, error) { return nil, errors.New("fakedb: transactions unsupported") }
 
 type stmt struct{ db *DB }
 
@@ -138,7 +152,24 @@ func (s *stmt) Query(args []driver.Value) (driver.Rows, error) {
 			out = append(out, []driver.Value{int64(i + 1), rule.Type, rule.Pattern, rule.Action, start, end, int64(sc.DaysMask)})
 		}
 	}
-	return &rows{data: out}, nil
+	return &rows{columns: []string{"id", "type", "pattern", "action", "start", "end", "days_mask"}, data: out}, nil
+}
+
+// networkStmt serves the group networks query: network, group id.
+type networkStmt struct{ stmt }
+
+func (s *networkStmt) NumInput() int { return 0 }
+func (s *networkStmt) Query([]driver.Value) (driver.Rows, error) {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	if s.db.err != nil {
+		return nil, s.db.err
+	}
+	var out [][]driver.Value
+	for network, group := range s.db.nets {
+		out = append(out, []driver.Value{network, int64(group)})
+	}
+	return &rows{columns: []string{"network", "group_id"}, data: out}, nil
 }
 
 // parseClock converts "HH:MM[:SS[.ffffff]]" to seconds since midnight.
@@ -162,14 +193,13 @@ func parseClock(s string) (float64, error) {
 }
 
 type rows struct {
-	data [][]driver.Value
-	i    int
+	columns []string
+	data    [][]driver.Value
+	i       int
 }
 
-func (r *rows) Columns() []string {
-	return []string{"id", "type", "pattern", "action", "start", "end", "days_mask"}
-}
-func (r *rows) Close() error { return nil }
+func (r *rows) Columns() []string { return r.columns }
+func (r *rows) Close() error      { return nil }
 func (r *rows) Next(dest []driver.Value) error {
 	if r.i >= len(r.data) {
 		return io.EOF

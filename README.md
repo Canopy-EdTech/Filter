@@ -48,24 +48,31 @@ Low-level settings live in `config.json` (copy `config.example.json`; the real f
 | `database.url` | local Postgres | Postgres connection string |
 | `timezone` | `Local` | IANA zone (e.g. `Europe/Amsterdam`) that rule schedules are evaluated in |
 | `rule_refresh_interval` | `30s` | How often rules are re-read; edits in the database take effect within this time |
-| `group_networks` | `[]` | Which client networks belong to which filtering group (see below) |
 
 ### Assigning clients to groups
 
-Each client's group is decided by the IP address it connects to the proxy from:
+Each client's group is decided by the IP address it connects to the proxy from, using the `group_networks` table:
 
-```json
-"group_networks": [
-	{ "network": "10.20.0.0/16", "group_id": 2 },
-	{ "network": "10.20.5.0/24", "group_id": 3 }
-]
+```sql
+INSERT INTO groups (name) VALUES ('Staff');
+INSERT INTO group_networks (network, group_id)
+SELECT '10.20.0.0/16', id FROM groups WHERE name = 'Staff';
 ```
 
-- The most specific matching network wins, so `10.20.5.7` is in group 3 here.
-- Clients outside every listed network are in group 1, so give group 1 your strictest rules.
-- Changes need a restart.
+- The most specific matching network wins, so a `10.20.5.0/24` row overrides `10.20.0.0/16`.
+- Clients outside every listed network are in group 1 (`Default`), so give group 1 your strictest rules.
+- Edits take effect within `rule_refresh_interval`. If a refresh fails, the previous networks stay in force.
+- A group can't be deleted while rules or networks still refer to it.
 - The proxy must see real client addresses. Behind NAT or a load balancer, all clients look like one address and share a group.
 - Request headers such as `X-Group-ID` have no effect on the group.
+
+### Database setup
+
+New databases only need `db/schema.sql`. Databases created before the `groups` table existed need the migration, before the filter is upgraded:
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/001_groups.sql
+```
 
 ### Schedules
 

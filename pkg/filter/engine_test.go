@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -21,15 +20,12 @@ func rule(ruleType, pattern, action string) ruleRow {
 func newTestEngine(t *testing.T, rules map[int64][]ruleRow) (*Engine, *fakedb.DB) {
 	t.Helper()
 	db, fake := fakedb.New(t, rules)
-	return NewEngine(db, testNetworks), fake
+	fake.SetNetworks(testNetworks)
+	return NewEngine(db), fake
 }
 
 // testNetworks puts 10.0.<group>.0/24 in each group the tests use.
-var testNetworks = WithGroupNetworks(map[netip.Prefix]int{
-	netip.MustParsePrefix("10.0.1.0/24"):  1,
-	netip.MustParsePrefix("10.0.2.0/24"):  2,
-	netip.MustParsePrefix("10.0.99.0/24"): 99,
-})
+var testNetworks = map[string]int{"10.0.1.0/24": 1, "10.0.2.0/24": 2, "10.0.99.0/24": 99}
 
 func clientInGroup(group string) string { return "10.0." + group + ".7:50000" }
 

@@ -4,7 +4,6 @@
 	"log_level": "info",
 	"timezone": "Local",
 	"rule_refresh_interval": "30s",
-	"group_networks": [],
 	"database": {
 		"url": "postgres://postgres:postgres@localhost:5432/canopy_filter?sslmode=disable"
 	},
