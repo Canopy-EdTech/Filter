@@ -53,9 +53,21 @@ func TestE2ESignInRequired(t *testing.T) {
 		t.Fatal("a request got through without a sign-in")
 	}
 
-	// Blocked sites say so, and accepted sites work.
-	resp, body := h.do(http.MethodGet, "http://blocked.example/", nil, navigate)
-	assertBlockPage(t, resp, body)
+	// Blocked sites need a sign-in first, over HTTPS as well. A block now
+	// would be recorded without a name.
+	for _, scheme := range []string{"http", "https"} {
+		target := scheme + "://blocked.example/x"
+		resp, _ = h.do(http.MethodGet, target, nil, navigate)
+		to, _ = url.Parse(resp.Header.Get("Location"))
+		if resp.StatusCode != http.StatusSeeOther || to.Query().Get("return") != target {
+			t.Fatalf("blocked %s site: %d to %q", scheme, resp.StatusCode, to)
+		}
+	}
+	if entries := h.history.all(); len(entries) != 0 {
+		t.Fatalf("recorded before the sign-in: %+v", entries)
+	}
+
+	// Accepted sites work.
 	if resp, body := h.do(http.MethodGet, asLocalhost(up), nil, navigate); resp.StatusCode != 200 || body != "hello" {
 		t.Fatalf("accepted site: %d %q", resp.StatusCode, body)
 	}
@@ -66,6 +78,21 @@ func TestE2ESignInRequiredWithoutALoginPage(t *testing.T) {
 	resp, body := h.do(http.MethodGet, up.URL, nil, navigate)
 	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "not set up") || up.hits.Load() != 0 {
 		t.Fatalf("%d %q", resp.StatusCode, body)
+	}
+	// Nobody can sign in here, so blocks are still shown and recorded.
+	resp, body = h.do(http.MethodGet, "http://blocked.example/", nil, navigate)
+	assertBlockPage(t, resp, body)
+	h.history.only(t, accesslog.Block)
+}
+
+func TestE2EBlocksAfterSigningInNameTheUser(t *testing.T) {
+	h, _ := newSignInHarness(t, fakedb.SignIn{LoginURL: loginURL, RequireSignIn: []int{1}, Sessions: []fakedb.Session{
+		{IP: "127.0.0.1", Username: "ann", Source: "oidc", Expires: time.Hour, HardEnd: time.Hour},
+	}})
+	resp, body := h.do(http.MethodGet, "http://blocked.example/", nil, navigate)
+	assertBlockPage(t, resp, body)
+	if e := h.history.only(t, accesslog.Block); e.Username != "ann" {
+		t.Fatalf("entry %+v", e)
 	}
 }
 

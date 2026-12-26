@@ -69,7 +69,10 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 		// Accepted sites work without a sign-in, as they do over HTTPS; the
 		// identity provider's own pages depend on that.
 		client := blockingEngine.Client(req)
-		if decision == filter.Inspect && client.SignInRequired {
+		// Blocked sites ask for a sign-in too: the person's own group may allow
+		// the site, and if not, the block is recorded under their name. Without
+		// a login page nobody can sign in, so the block is all there is to show.
+		if client.SignInRequired && (decision == filter.Inspect || decision == filter.Block && blockingEngine.LoginURL() != nil) {
 			ctx.UserData = uninspected{}
 			return req, signIn.challenge(req)
 		}
