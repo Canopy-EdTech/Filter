@@ -422,3 +422,20 @@ func TestPostgresGroupsMigration(t *testing.T) {
 		t.Errorf("next group id = %d (err %v), want 100", id, err)
 	}
 }
+
+func TestPostgresGroupSafetySettings(t *testing.T) {
+	db := newSchemaDB(t)
+	if _, err := db.Exec("UPDATE groups SET safe_search = TRUE, youtube_mode = 'moderate' WHERE id = 2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE groups SET youtube_mode = 'other' WHERE id = 2"); err == nil {
+		t.Error("the schema accepts an unknown YouTube mode")
+	}
+	e := pgEngine(db)
+	if got := clientAt(e, "10.0.2.9"); !got.SafeSearch || got.YouTube != YouTubeModerate {
+		t.Errorf("group 2: %+v", got)
+	}
+	if got := clientAt(e, "10.0.1.9"); got.SafeSearch || got.YouTube != YouTubeOff {
+		t.Errorf("group 1: %+v", got)
+	}
+}

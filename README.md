@@ -74,6 +74,7 @@ New databases only need `db/schema.sql`. Older databases need the migrations the
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/001_groups.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/002_access_log.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/003_sign_in.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/004_safe_search.sql
 ```
 
 ### Sign-in
@@ -120,6 +121,20 @@ Point your Wi-Fi's RADIUS **accounting** (not authentication) at `canopy-radius`
 - Messages must include the client's address (`Framed-IP-Address`), and interim updates must be on, more often than `session_timeout`.
 - Anonymous logins, computer accounts and devices admitted by MAC address are not treated as people.
 - Accounting messages are not encrypted. Keep them on a management network.
+
+### SafeSearch and YouTube Restricted Mode
+
+Both are set per group and are off until you turn them on. Changes take effect within seconds, and browsers can't undo them.
+
+```sql
+UPDATE groups SET safe_search = TRUE, youtube_mode = 'strict' WHERE name = 'Default'; -- or 'moderate', 'off'
+```
+
+- SafeSearch covers Google, Bing and DuckDuckGo, by connecting to the filtered servers they run for this. The filter must be able to reach those directly; it doesn't use an upstream proxy for them.
+- Other search engines are not filtered. Block the ones you don't want.
+- Neither works on sites with an `accept` rule, since the filter never looks inside those.
+- YouTube decides what Restricted Mode hides. Strict also hides many harmless videos, and comments.
+- YouTube's phone and tablet apps may ignore the setting.
 
 ### Browsing history
 

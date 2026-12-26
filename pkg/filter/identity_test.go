@@ -22,13 +22,15 @@ func TestClientIdentity(t *testing.T) {
 			{IP: "10.0.2.8", Username: "pupil", Source: "radius", Expires: time.Hour},
 		},
 		RequireSignIn: []int{2},
+		SafeSearch:    []int{1, 2},
+		YouTube:       map[int]string{2: "strict", 99: "moderate"},
 	})
 	for ip, want := range map[string]Client{
-		"10.0.2.7":  {GroupID: 99, Username: "teacher"}, // own group beats the network's
-		"10.0.2.8":  {GroupID: 2, Username: "pupil"},
-		"10.0.2.9":  {GroupID: 2, SignInRequired: true},
-		"10.0.1.9":  {GroupID: 1},
-		"192.0.2.1": {GroupID: DefaultGroupID},
+		"10.0.2.7":  {GroupID: 99, Username: "teacher", YouTube: YouTubeModerate}, // own group beats the network's
+		"10.0.2.8":  {GroupID: 2, Username: "pupil", SafeSearch: true, YouTube: YouTubeStrict},
+		"10.0.2.9":  {GroupID: 2, SignInRequired: true, SafeSearch: true, YouTube: YouTubeStrict},
+		"10.0.1.9":  {GroupID: 1, SafeSearch: true, YouTube: YouTubeOff},
+		"192.0.2.1": {GroupID: DefaultGroupID, SafeSearch: true, YouTube: YouTubeOff},
 	} {
 		if got := clientAt(e, ip); got != want {
 			t.Errorf("%s: %+v, want %+v", ip, got, want)
@@ -115,7 +117,7 @@ func TestPostgresSignInCodes(t *testing.T) {
 	if name, err := e.CompleteSignIn(req, "good"); err != nil || name != "ann" {
 		t.Fatalf("%q, %v", name, err)
 	}
-	if got := clientAt(e, "10.0.2.7"); got != (Client{GroupID: 99, Username: "ann"}) {
+	if got := clientAt(e, "10.0.2.7"); got != (Client{GroupID: 99, Username: "ann", YouTube: YouTubeOff}) {
 		t.Fatalf("after sign-in: %+v", got)
 	}
 	if _, err := e.CompleteSignIn(req, "good"); !errors.Is(err, ErrInvalidCode) {

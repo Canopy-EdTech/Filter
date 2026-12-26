@@ -71,7 +71,7 @@ func main() {
 	}
 
 	if err := blockingEngine.LoadSessions(); err != nil {
-		logger.Error("Failed to load client sessions; existing databases need db/migrations/003_sign_in.sql", "error", err)
+		logger.Error("Failed to load client sessions; existing databases need db/migrations/003_sign_in.sql and 004_safe_search.sql", "error", err)
 		os.Exit(1)
 	}
 

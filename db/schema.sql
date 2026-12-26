@@ -150,3 +150,9 @@ CREATE TABLE sign_in_settings (
     max_hours    INTEGER NOT NULL DEFAULT 10 CHECK (max_hours BETWEEN 1 AND 720)
 );
 INSERT INTO sign_in_settings DEFAULT VALUES;
+
+-- Search engines and YouTube only show filtered results to groups with these
+-- switched on.
+ALTER TABLE groups
+    ADD COLUMN safe_search  BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN youtube_mode TEXT NOT NULL DEFAULT 'off' CHECK (youtube_mode IN ('off', 'moderate', 'strict'));

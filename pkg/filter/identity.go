@@ -39,6 +39,24 @@ type Client struct {
 	GroupID        int
 	Username       string // empty if not signed in
 	SignInRequired bool   // the group requires a sign-in and there is none
+	SafeSearch     bool   // search engines must filter their results
+	YouTube        YouTubeMode
+}
+
+// YouTubeMode is how strictly YouTube must filter what it shows.
+type YouTubeMode string
+
+const (
+	YouTubeOff      YouTubeMode = "off"
+	YouTubeModerate YouTubeMode = "moderate"
+	YouTubeStrict   YouTubeMode = "strict"
+)
+
+// groupSettings are the settings of one group.
+type groupSettings struct {
+	requireSignIn bool
+	safeSearch    bool
+	youTube       YouTubeMode
 }
 
 type session struct {
@@ -56,7 +74,7 @@ type identityState struct {
 	loaded    bool
 	sessions  map[netip.Addr]session
 	extended  map[netip.Addr]struct{} // active since the last refresh
-	required  map[int]bool            // groups that must sign in
+	groups    map[int]groupSettings
 	loginURL  *url.URL
 	idle      time.Duration
 	refreshAt time.Time
@@ -65,13 +83,12 @@ type identityState struct {
 // Client identifies the sender of a request by its address: a signed-in
 // user's own group wins, then the group of the network, then the default.
 func (e *Engine) Client(req *http.Request) Client {
-	addr, ok := clientAddr(req)
-	if !ok {
-		return Client{GroupID: DefaultGroupID}
-	}
 	e.refreshSessions()
-
-	client := Client{GroupID: e.networkGroup(addr)}
+	addr, known := clientAddr(req)
+	client := Client{GroupID: DefaultGroupID}
+	if known {
+		client.GroupID = e.networkGroup(addr)
+	}
 	now := e.now()
 	s := &e.identity
 	s.mu.Lock()
@@ -91,7 +108,9 @@ func (e *Engine) Client(req *http.Request) Client {
 			}
 		}
 	}
-	client.SignInRequired = client.Username == "" && s.required[client.GroupID]
+	settings := s.groups[client.GroupID]
+	client.SignInRequired = known && client.Username == "" && settings.requireSignIn
+	client.SafeSearch, client.YouTube = settings.safeSearch, settings.youTube
 	return client
 }
 
@@ -145,7 +164,7 @@ func earliest(a, b time.Time) time.Time {
 	return b
 }
 
-// LoadSessions reads sessions and sign-in settings from the database now.
+// LoadSessions reads sessions, sign-in settings and group settings from the database now.
 // Calling it at startup surfaces an outdated schema.
 func (e *Engine) LoadSessions() error {
 	e.identity.reloadMu.Lock()
@@ -194,7 +213,7 @@ LEFT JOIN sign_in_settings g ON TRUE
 WHERE s.expires_at > now()`
 
 	signInSettingsQuery = `SELECT COALESCE(login_url, ''), idle_minutes FROM sign_in_settings`
-	requireSignInQuery  = `SELECT id FROM groups WHERE require_sign_in`
+	groupSettingsQuery  = `SELECT id, require_sign_in, safe_search, youtube_mode FROM groups`
 )
 
 // reloadSessions must be called with reloadMu held.
@@ -220,7 +239,7 @@ func (e *Engine) reloadSessions() error {
 		return err
 	}
 	s.loaded = true
-	s.sessions, s.required, s.loginURL, s.idle = next.sessions, next.required, next.loginURL, next.idle
+	s.sessions, s.groups, s.loginURL, s.idle = next.sessions, next.groups, next.loginURL, next.idle
 	s.refreshAt = e.now().Add(sessionRefresh)
 	return nil
 }
@@ -239,7 +258,7 @@ func (e *Engine) querySessions(extended map[netip.Addr]struct{}) (*identityState
 		}
 	}
 
-	next := &identityState{sessions: make(map[netip.Addr]session), required: make(map[int]bool)}
+	next := &identityState{sessions: make(map[netip.Addr]session), groups: make(map[int]groupSettings)}
 	now := e.now()
 	err := e.queryRows(ctx, sessionsQuery, func(rows *sql.Rows) error {
 		var (
@@ -289,16 +308,19 @@ func (e *Engine) querySessions(extended map[netip.Addr]struct{}) (*identityState
 		return nil, fmt.Errorf("load sign-in settings: %w", err)
 	}
 
-	err = e.queryRows(ctx, requireSignInQuery, func(rows *sql.Rows) error {
-		var id int
-		if err := rows.Scan(&id); err != nil {
+	err = e.queryRows(ctx, groupSettingsQuery, func(rows *sql.Rows) error {
+		var (
+			id       int
+			settings groupSettings
+		)
+		if err := rows.Scan(&id, &settings.requireSignIn, &settings.safeSearch, &settings.youTube); err != nil {
 			return err
 		}
-		next.required[id] = true
+		next.groups[id] = settings
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("load groups that require sign-in: %w", err)
+		return nil, fmt.Errorf("load group settings: %w", err)
 	}
 	return next, nil
 }

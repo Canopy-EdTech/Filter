@@ -47,6 +47,8 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 		signIn.logger = slog.New(slog.DiscardHandler)
 	}
 
+	safeSearch := safeSearchTransport()
+
 	// 1. HTTP/HTTPS Request Interception
 	p.OnRequest().DoFunc(func(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
 		// Prevent client browsers from using Encrypted Client Hello (ECH) or HTTP/2 framing bypasses
@@ -66,7 +68,8 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 		decision, blockReason := blockingEngine.DecideWithReason(req)
 		// Accepted sites work without a sign-in, as they do over HTTPS; the
 		// identity provider's own pages depend on that.
-		if decision == filter.Inspect && blockingEngine.Client(req).SignInRequired {
+		client := blockingEngine.Client(req)
+		if decision == filter.Inspect && client.SignInRequired {
 			ctx.UserData = uninspected{}
 			return req, signIn.challenge(req)
 		}
@@ -77,6 +80,7 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 			decision, blockReason = inspectRequestBody(req, blockingEngine)
 		}
 		if decision != filter.Block {
+			applySafety(req, ctx, client, safeSearch)
 			return req, nil
 		}
 

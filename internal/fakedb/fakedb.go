@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,7 +74,9 @@ type SignIn struct {
 	Sessions      []Session
 	LoginURL      string
 	IdleMinutes   int
-	RequireSignIn []int // groups
+	RequireSignIn []int          // groups
+	SafeSearch    []int          // groups
+	YouTube       map[int]string // mode by group, "off" if missing
 }
 
 // Session is one client_sessions row joined with the user's group.
@@ -184,8 +187,8 @@ func (s *stmt) Query(args []driver.Value) (driver.Rows, error) {
 	return &rows{columns: []string{"id", "type", "pattern", "action", "start", "end", "days_mask"}, data: out}, nil
 }
 
-// signInStmt serves the queries for sessions, settings and groups that
-// require sign-in, and accepts updates without applying them.
+// signInStmt serves the queries for sessions, sign-in settings and group
+// settings, and accepts updates without applying them.
 type signInStmt struct {
 	stmt
 	table string
@@ -214,9 +217,13 @@ func (s *signInStmt) Query([]driver.Value) (driver.Rows, error) {
 	case "sign_in_settings":
 		return &rows{columns: []string{"login_url", "idle"}, data: [][]driver.Value{{in.LoginURL, int64(in.IdleMinutes)}}}, nil
 	default:
-		out := &rows{columns: []string{"id"}}
-		for _, id := range in.RequireSignIn {
-			out.data = append(out.data, []driver.Value{int64(id)})
+		out := &rows{columns: []string{"id", "require_sign_in", "safe_search", "youtube_mode"}}
+		for _, id := range []int{1, 2, 99} { // the groups tests use
+			mode := in.YouTube[id]
+			if mode == "" {
+				mode = "off"
+			}
+			out.data = append(out.data, []driver.Value{int64(id), slices.Contains(in.RequireSignIn, id), slices.Contains(in.SafeSearch, id), mode})
 		}
 		return out, nil
 	}
