@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Canopy-EdTech/Filter/blockpage"
 	"github.com/Canopy-EdTech/Filter/pkg/accesslog"
 	"github.com/Canopy-EdTech/Filter/pkg/filter"
 	"github.com/elazarl/goproxy"
@@ -21,7 +22,7 @@ import (
 
 func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, mitmConnect *goproxy.ConnectAction, blockPagePath string, recorder Recorder) (*http.Server, error) {
 	p := goproxy.NewProxyHttpServer()
-	blockPage, err := template.ParseFiles(blockPagePath)
+	blockPage, err := blockpage.Load(blockPagePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load block page template: %w", err)
 	}
@@ -60,7 +61,7 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 		// permessage-deflate would make WebSocket payloads uninspectable.
 		req.Header.Del("Sec-WebSocket-Extensions")
 
-		if filter.IsSignInHost(req.URL.Host) {
+		if filter.IsInternalHost(req.URL.Host) {
 			ctx.UserData = uninspected{}
 			return req, signIn.serve(req)
 		}
@@ -228,7 +229,7 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 		// the default group would open an unfiltered tunnel for everyone.
 		req.RemoteAddr = ctx.Req.RemoteAddr
 
-		if filter.IsSignInHost(host) {
+		if filter.IsInternalHost(host) {
 			return mitmConnect, host // answered by the proxy itself
 		}
 		if blockingEngine.IsLoginServer(req.URL) {
@@ -617,7 +618,7 @@ func renderBlockPage(req *http.Request, blockPage *template.Template, reason fil
 		Host:       req.URL.Hostname(),
 		Reason:     reason.Reason,
 		RequestID:  reason.RequestID,
-		UnblockURL: "https://" + filter.SignInHost + unblockPath,
+		UnblockURL: "https://" + filter.InternalHost + unblockPath,
 	}
 
 	if err := blockPage.Execute(&body, data); err != nil {

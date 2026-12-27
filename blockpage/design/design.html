@@ -1,0 +1,40 @@
+{{define "canopy-top"}}<!DOCTYPE html>
+<html lang="en" class="govuk-template">
+<head>
+  <meta charset="utf-8">
+  <title>{{.}} – Canopy</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#006d77">
+  <link rel="icon" href="data:,">
+  <style>{{canopyCSS}}</style>
+</head>
+<body class="govuk-template__body">
+  <header class="govuk-header">
+    <div class="govuk-header__container govuk-width-container">
+      <div class="govuk-header__content"><img class="canopy-logo" src="{{canopyLogo}}" alt="Canopy"></div>
+    </div>
+  </header>
+  <div class="govuk-width-container">
+    <main class="govuk-main-wrapper">
+      <div class="govuk-grid-row"><div class="govuk-grid-column-two-thirds">
+{{end}}
+
+{{define "canopy-bottom"}}
+      </div></div>
+    </main>
+  </div>
+</body>
+</html>
+{{end}}
+
+{{define "canopy-message"}}{{template "canopy-top" .Title}}
+<h1 class="govuk-heading-xl">{{.Title}}</h1>
+<p class="govuk-body-l">{{.Text}}</p>
+{{with .Username}}<dl class="govuk-summary-list">
+  <div class="govuk-summary-list__row">
+    <dt class="govuk-summary-list__key">Signed in as</dt>
+    <dd class="govuk-summary-list__value govuk-!-text-break-word">{{.}}</dd>
+  </div>
+</dl>
+<form method="post" action="/sign-out"><button type="submit" class="govuk-button">Sign out</button></form>{{end}}
+{{template "canopy-bottom"}}{{end}}

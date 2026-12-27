@@ -207,16 +207,16 @@ func TestE2ESignedInVisitsNameTheUser(t *testing.T) {
 		t.Fatalf("entry %+v", e)
 	}
 
-	resp, body := h.get("https://" + filter.SignInHost + "/")
+	resp, body := h.get("https://" + filter.InternalHost + "/")
 	if resp.StatusCode != 200 || !strings.Contains(body, "ann") {
 		t.Fatalf("status page: %d %q", resp.StatusCode, body)
 	}
 }
 
-func TestE2ESignInHostRequests(t *testing.T) {
+func TestE2EInternalHostRequests(t *testing.T) {
 	h, _ := newSignInHarness(t, fakedb.SignIn{})
-	base := "https://" + filter.SignInHost
-	resp, _ := h.get("http://" + filter.SignInHost + "/complete?code=x")
+	base := "https://" + filter.InternalHost
+	resp, _ := h.get("http://" + filter.InternalHost + "/complete?code=x")
 	if resp.Header.Get("Location") != base+"/" {
 		t.Errorf("plain HTTP: %d %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
@@ -238,7 +238,7 @@ func TestE2EUnblockRequest(t *testing.T) {
 	if e := h.history.only(t, accesslog.Block); len(id) != 14 || e.RequestID != id {
 		t.Fatalf("page shows %q, recorded %q", id, e.RequestID)
 	}
-	target := "https://" + filter.SignInHost + "/unblock"
+	target := "https://" + filter.InternalHost + "/unblock"
 	if !strings.Contains(body, "to="+target) {
 		t.Fatalf("page: %s", body)
 	}
@@ -255,6 +255,25 @@ func TestE2EUnblockRequest(t *testing.T) {
 	for _, e := range h.history.all() {
 		if e.Kind != accesslog.Block && e.RequestID != "" {
 			t.Errorf("a visit has a request ID: %+v", e)
+		}
+	}
+}
+
+// Every page of the filter shares the block page's design, and carries it along.
+func TestE2EPagesShareTheDesign(t *testing.T) {
+	h, up := newSignInHarness(t, fakedb.SignIn{RequireSignIn: []int{1}})
+	pages := map[string]string{
+		"not set up":    up.URL,
+		"not signed in": "https://canopy.internal/",
+		"not found":     "https://canopy.internal/other",
+		"invalid code":  "https://canopy.internal/complete?code=x",
+	}
+	for name, target := range pages {
+		_, body := h.do(http.MethodGet, target, nil, navigate)
+		for _, want := range []string{`class="govuk-heading-xl"`, `class="canopy-logo" src="data:image/png;base64,`, ".govuk-heading-xl{", "</html>"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s: lacks %s", name, want)
+			}
 		}
 	}
 }

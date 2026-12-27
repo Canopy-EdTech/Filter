@@ -124,7 +124,7 @@ func TestPostgresSignInCodes(t *testing.T) {
 		t.Fatalf("switched off: %v, %v", e.LoginURL(), err)
 	}
 	var complete string
-	if err := db.QueryRow(`SELECT complete_url FROM signin.services WHERE id = 'filter'`).Scan(&complete); err != nil || complete != "https://signin.canopy.internal/complete" {
+	if err := db.QueryRow(`SELECT complete_url FROM signin.services WHERE id = 'filter'`).Scan(&complete); err != nil || complete != "https://canopy.internal/complete" {
 		t.Fatalf("registered %q, %v", complete, err)
 	}
 

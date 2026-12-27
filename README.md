@@ -125,7 +125,7 @@ UPDATE groups SET require_sign_in = TRUE WHERE name = 'Default';
 - If you only use RADIUS, turn browser sign-in off: `UPDATE sign_in_settings SET browser_sign_in = FALSE;`.
 - Don't require sign-in for groups with printers and other devices that have no browser.
 - A sign-in belongs to an IP address. It ends after 30 minutes without traffic or after 10 hours (`idle_minutes` and `max_hours` in `sign_in_settings`). If another device gets the same address before then, it is treated as the same person.
-- `https://signin.canopy.internal/` shows who is signed in and has a sign-out button. It only exists inside the proxy. Signing out there does not sign out of the Google or Microsoft account.
+- `https://canopy.internal/` shows who is signed in and has a sign-out button. It only exists inside the proxy. Signing out there does not sign out of the Google or Microsoft account.
 
 #### RADIUS
 
@@ -172,7 +172,7 @@ The block page has a **Request to unblock** button and a request ID, hidden unti
 
 - The ID is stored with the block in `access_log.request_id`, and requests in `unblock_requests`. Both are deleted with the rest of the history.
 - People can ask within a day of the block. Asking twice for the same site counts once, and nobody can have more than 20 requests waiting.
-- A custom block page needs `{{.RequestID}}` and a form that posts it as `id` to `{{.UnblockURL}}`. See `blockpage/blockpage.html`.
+- A custom block page needs `{{.RequestID}}` and a form that posts it as `id` to `{{.UnblockURL}}`. See `blockpage/blockpage.html`. It can use Canopy's design through the templates `canopy-top` and `canopy-bottom`, or be a complete page of its own.
 
 ### Schedules
 

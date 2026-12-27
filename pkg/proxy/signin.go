@@ -3,13 +3,13 @@ package proxy
 import (
 	"bytes"
 	"errors"
-	"html/template"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 
+	"github.com/Canopy-EdTech/Filter/blockpage"
 	"github.com/Canopy-EdTech/Filter/pkg/accesslog"
 	"github.com/Canopy-EdTech/Filter/pkg/filter"
 	"github.com/elazarl/goproxy"
@@ -19,16 +19,7 @@ import (
 // identity providers reject very long URLs.
 const maxReturnURL = 2000
 
-var signInPage = template.Must(template.New("signin").Parse(`<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>{{.Title}}</title></head>
-<body style="font-family:sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem">
-<h1>{{.Title}}</h1><p>{{.Text}}</p>
-{{if .SignOut}}<form method="post" action="/sign-out"><button>Sign out</button></form>{{end}}
-</body></html>
-`))
-
-// signInServer answers requests for filter.SignInHost and turns away clients
+// signInServer answers requests for filter.InternalHost and turns away clients
 // that have yet to sign in.
 type signInServer struct {
 	engine   *filter.Engine
@@ -42,7 +33,7 @@ func (s *signInServer) challenge(req *http.Request) *http.Response {
 	login := s.engine.LoginURL()
 	if login == nil {
 		return s.page(req, http.StatusForbidden, "Sign-in is not set up",
-			"You need to sign in to open this, but no sign-in page has been configured. Please tell your administrator.", false)
+			"You need to sign in to open this, but no sign-in page has been configured. Please tell your administrator.", "")
 	}
 	if !isNavigation(req) {
 		resp := goproxy.NewResponse(req, goproxy.ContentTypeText, http.StatusForbidden, "sign-in required")
@@ -63,10 +54,10 @@ func (s *signInServer) challenge(req *http.Request) *http.Response {
 	return redirect(req, to.String())
 }
 
-// serve handles a request to filter.SignInHost.
+// serve handles a request to filter.InternalHost.
 func (s *signInServer) serve(req *http.Request) *http.Response {
 	if req.URL.Scheme != "https" { // codes must not cross the network in the clear
-		return redirect(req, "https://"+filter.SignInHost+"/")
+		return redirect(req, "https://"+filter.InternalHost+"/")
 	}
 
 	switch {
@@ -74,38 +65,38 @@ func (s *signInServer) serve(req *http.Request) *http.Response {
 		username, err := s.engine.CompleteSignIn(req, req.URL.Query().Get("code"))
 		if err != nil {
 			if errors.Is(err, filter.ErrInvalidCode) {
-				return s.page(req, http.StatusBadRequest, "Please try again", "This sign-in link has expired or was already used. Open any website to sign in again.", false)
+				return s.page(req, http.StatusBadRequest, "Please try again", "This sign-in link has expired or was already used. Open any website to sign in again.", "")
 			}
 			s.logger.Error("Failed to complete a sign-in", "error", err)
-			return s.page(req, http.StatusServiceUnavailable, "Sign-in is unavailable", "Please try again in a moment.", false)
+			return s.page(req, http.StatusServiceUnavailable, "Sign-in is unavailable", "Please try again in a moment.", "")
 		}
 		s.logger.Info("Client signed in", "client", req.RemoteAddr, "username", username)
 		if to, err := url.Parse(req.URL.Query().Get("return")); err == nil && to.Host != "" && (to.Scheme == "http" || to.Scheme == "https") {
 			return redirect(req, to.String())
 		}
-		return redirect(req, "https://"+filter.SignInHost+"/")
+		return redirect(req, "https://"+filter.InternalHost+"/")
 
 	case req.URL.Path == unblockPath && req.Method == http.MethodPost && s.recorder != nil:
 		return s.unblock(req)
 
 	case req.URL.Path == "/sign-out" && req.Method == http.MethodPost:
 		// Other sites must not be able to sign people out.
-		if req.Header.Get("Origin") != "https://"+filter.SignInHost {
-			return s.page(req, http.StatusForbidden, "Not signed out", "Please use the sign out button.", false)
+		if req.Header.Get("Origin") != "https://"+filter.InternalHost {
+			return s.page(req, http.StatusForbidden, "Not signed out", "Please use the sign out button.", "")
 		}
 		if err := s.engine.SignOut(req); err != nil {
 			s.logger.Error("Failed to sign a client out", "error", err)
-			return s.page(req, http.StatusServiceUnavailable, "Not signed out", "Please try again in a moment.", false)
+			return s.page(req, http.StatusServiceUnavailable, "Not signed out", "Please try again in a moment.", "")
 		}
-		return redirect(req, "https://"+filter.SignInHost+"/")
+		return redirect(req, "https://"+filter.InternalHost+"/")
 
 	case req.URL.Path == "/" && req.Method == http.MethodGet:
 		if name := s.engine.Client(req).Username; name != "" {
-			return s.page(req, http.StatusOK, "You are signed in", "Signed in as "+name+". If you share this device, sign out when you are done.", true)
+			return s.page(req, http.StatusOK, "You are signed in", "If you share this device, sign out when you are done.", name)
 		}
-		return s.page(req, http.StatusOK, "You are not signed in", "If this network needs you to sign in, you will be asked when you open a website.", false)
+		return s.page(req, http.StatusOK, "You are not signed in", "If this network needs you to sign in, you will be asked when you open a website.", "")
 	}
-	return s.page(req, http.StatusNotFound, "Page not found", "There is nothing at this address.", false)
+	return s.page(req, http.StatusNotFound, "Page not found", "There is nothing at this address.", "")
 }
 
 // unblockPath is where the button on the block page leads.
@@ -122,28 +113,27 @@ func (s *signInServer) unblock(req *http.Request) *http.Response {
 	}
 	switch err := s.recorder.RequestUnblock(req.Context(), id); {
 	case err == nil:
-		return s.page(req, http.StatusOK, "Request sent", "Staff will look at your request. Until they do, the page stays blocked. You can close this page.", false)
+		return s.page(req, http.StatusOK, "Request sent", "Staff will look at your request. Until they do, the page stays blocked. You can close this page.", "")
 	case errors.Is(err, accesslog.ErrUnknownRequest):
-		return s.page(req, http.StatusNotFound, "Request not sent", "This blocked page is too old. Open the website again, then ask from the new page.", false)
+		return s.page(req, http.StatusNotFound, "Request not sent", "This blocked page is too old. Open the website again, then ask from the new page.", "")
 	case errors.Is(err, accesslog.ErrAnswered):
-		return s.page(req, http.StatusOK, "Already answered", "Staff have already looked at this request. If the website is still blocked, please ask them about it.", false)
+		return s.page(req, http.StatusOK, "Already answered", "Staff have already looked at this request. If the website is still blocked, please ask them about it.", "")
 	case errors.Is(err, accesslog.ErrTooManyRequests):
-		return s.page(req, http.StatusTooManyRequests, "Request not sent", "You already have many requests waiting. Please wait until staff have looked at them.", false)
+		return s.page(req, http.StatusTooManyRequests, "Request not sent", "You already have many requests waiting. Please wait until staff have looked at them.", "")
 	default:
 		s.logger.Error("Failed to save an unblock request", "error", err)
-		return s.page(req, http.StatusServiceUnavailable, "Request not sent", "Please try again in a moment.", false)
+		return s.page(req, http.StatusServiceUnavailable, "Request not sent", "Please try again in a moment.", "")
 	}
 }
 
-func (s *signInServer) page(req *http.Request, status int, title, text string, signOut bool) *http.Response {
+func (s *signInServer) page(req *http.Request, status int, title, text, username string) *http.Response {
 	var body bytes.Buffer
-	_ = signInPage.Execute(&body, struct {
-		Title, Text string
-		SignOut     bool
-	}{title, text, signOut})
+	if err := blockpage.MessagePage.Execute(&body, blockpage.Message{Title: title, Text: text, Username: username}); err != nil {
+		s.logger.Error("Failed to render a page", "error", err)
+	}
 	resp := goproxy.NewResponse(req, "text/html; charset=utf-8", status, body.String())
 	resp.Header.Set("Cache-Control", "no-store")
-	resp.Header.Set("Content-Security-Policy", "frame-ancestors 'none'")
+	resp.Header.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	return resp
 }
 

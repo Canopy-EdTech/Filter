@@ -17,10 +17,10 @@ import (
 	"github.com/lib/pq"
 )
 
-// SignInHost is a reserved name that only exists inside the proxy. Browsers
+// InternalHost is a reserved name that only exists inside the proxy. Browsers
 // are sent here to complete a sign-in, because only the filter can see which
 // address they really have.
-const SignInHost = "signin.canopy.internal"
+const InternalHost = "canopy.internal"
 
 // SignInService is the filter's name at canopy-signin, the login service that
 // all Canopy products share. It has its own tables in the "signin" schema: the
@@ -348,7 +348,7 @@ func (e *Engine) queryLoginURL(ctx context.Context) (*url.URL, error) {
 		if err := e.db.QueryRowContext(ctx, signInInstalledQuery).Scan(&installed); err != nil || !installed {
 			return nil, err
 		}
-		if _, err := e.db.ExecContext(ctx, registerQuery, SignInService, "https://"+SignInHost+"/complete"); err != nil {
+		if _, err := e.db.ExecContext(ctx, registerQuery, SignInService, "https://"+InternalHost+"/complete"); err != nil {
 			return nil, err
 		}
 		e.identity.registered = true
@@ -439,10 +439,10 @@ func (e *Engine) SignOut(req *http.Request) error {
 	return e.LoadSessions()
 }
 
-// IsSignInHost reports whether host, with or without a port, is SignInHost.
-func IsSignInHost(host string) bool {
+// IsInternalHost reports whether host, with or without a port, is InternalHost.
+func IsInternalHost(host string) bool {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	return strings.EqualFold(strings.TrimSuffix(host, "."), SignInHost)
+	return strings.EqualFold(strings.TrimSuffix(host, "."), InternalHost)
 }
