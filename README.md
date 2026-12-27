@@ -99,9 +99,16 @@ The filter can follow people instead of networks. Two optional programs tell it 
 
 If both report the same address, the most recent report wins.
 
-**Groups.** Someone listed in `users` gets that group wherever they are. Everyone else gets the group of their network, so usually only staff need listing. Usernames are lower case and must match what the source reports: OpenID Connect gives email addresses, while RADIUS may give plain names.
+**Groups.** The first of these that applies decides someone's group:
+
+1. Their own entry in `users`.
+2. Their groups at the login provider, such as Nextcloud, if linked in `login_groups`. If several are, the lowest `position` wins. RADIUS doesn't provide these. Changes at the provider apply the next time someone signs in.
+3. The network they are on.
+
+Usernames are lower case and must match what the source reports: OpenID Connect gives email addresses, while RADIUS may give plain names.
 
 ```sql
+INSERT INTO login_groups (name, group_id) SELECT 'teachers', id FROM groups WHERE name = 'Staff'; -- in lower case
 INSERT INTO users (username, group_id) SELECT 'j.smith@school.example', id FROM groups WHERE name = 'Staff';
 ```
 

@@ -48,7 +48,9 @@ ORDER BY ip
 ON CONFLICT (ip) DO UPDATE SET
     username = EXCLUDED.username, source = EXCLUDED.source, source_id = EXCLUDED.source_id,
     started_at = CASE WHEN s.source = 'radius' AND s.source_id = EXCLUDED.source_id THEN s.started_at ELSE EXCLUDED.started_at END,
-    updated_at = EXCLUDED.updated_at, expires_at = EXCLUDED.expires_at
+    updated_at = EXCLUDED.updated_at, expires_at = EXCLUDED.expires_at,
+    -- RADIUS doesn't know these, so keep them only for the same person.
+    login_groups = CASE WHEN s.username = EXCLUDED.username THEN s.login_groups ELSE '{}' END
 WHERE s.updated_at <= EXCLUDED.updated_at`, ips, username, sessionID, age.Seconds(), timeout.Seconds())
 	}
 	if err != nil {

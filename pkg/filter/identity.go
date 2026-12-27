@@ -90,7 +90,8 @@ type identityState struct {
 }
 
 // Client identifies the sender of a request by its address: a signed-in
-// user's own group wins, then the group of the network, then the default.
+// user's own group wins, then the one linked to their groups at the login
+// provider, then the group of the network, then the default.
 func (e *Engine) Client(req *http.Request) Client {
 	e.refreshSessions()
 	addr, known := clientAddr(req)
@@ -213,7 +214,9 @@ FROM sign_in_settings g
 WHERE s.source = 'oidc' AND s.ip = ANY($1::inet[])`
 
 	sessionsQuery = `
-SELECT host(s.ip), s.username, COALESCE(u.group_id, 0), s.source,
+SELECT host(s.ip), s.username,
+       COALESCE(u.group_id, (SELECT l.group_id FROM login_groups l WHERE l.name = ANY(s.login_groups) ORDER BY l.position, l.name LIMIT 1), 0),
+       s.source,
        EXTRACT(EPOCH FROM s.expires_at - now())::float8,
        EXTRACT(EPOCH FROM s.started_at + make_interval(hours => COALESCE(g.max_hours, 10)) - now())::float8
 FROM client_sessions s
@@ -384,17 +387,22 @@ func HashSignInCode(code string) []byte {
 	return sum[:]
 }
 
+// Older versions of canopy-signin have no groups column; going through JSON
+// makes it optional.
 const completeSignInQuery = `
 WITH code AS (
-    DELETE FROM signin.codes WHERE code_hash = $1 AND service = $3 AND expires_at > now() RETURNING username
+    DELETE FROM signin.codes c WHERE code_hash = $1 AND service = $3 AND expires_at > now()
+    RETURNING username, to_jsonb(c) -> 'groups' AS groups
 )
-INSERT INTO client_sessions (ip, username, source, started_at, updated_at, expires_at)
+INSERT INTO client_sessions (ip, username, source, started_at, updated_at, expires_at, login_groups)
 SELECT $2::inet, code.username, 'oidc', now(), now(),
-       now() + LEAST(make_interval(mins => g.idle_minutes), make_interval(hours => g.max_hours))
+       now() + LEAST(make_interval(mins => g.idle_minutes), make_interval(hours => g.max_hours)),
+       ARRAY(SELECT jsonb_array_elements_text(CASE jsonb_typeof(code.groups) WHEN 'array' THEN code.groups ELSE '[]' END))
 FROM code, sign_in_settings g
 ON CONFLICT (ip) DO UPDATE SET
     username = EXCLUDED.username, source = EXCLUDED.source, source_id = EXCLUDED.source_id,
-    started_at = EXCLUDED.started_at, updated_at = EXCLUDED.updated_at, expires_at = EXCLUDED.expires_at
+    started_at = EXCLUDED.started_at, updated_at = EXCLUDED.updated_at, expires_at = EXCLUDED.expires_at,
+    login_groups = EXCLUDED.login_groups
 RETURNING username`
 
 // CompleteSignIn exchanges a one-time code from the sign-in service for a

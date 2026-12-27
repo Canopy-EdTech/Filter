@@ -162,6 +162,60 @@ func TestPostgresSignInCodes(t *testing.T) {
 	}
 }
 
+func TestPostgresLoginGroups(t *testing.T) {
+	db := newSchemaDB(t)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(pgtest.ReadSQL(t, "testdata/signin.sql"))
+	exec(pgtest.ReadSQL(t, "testdata/signin_003.sql"))
+	exec(`INSERT INTO signin.services VALUES ('filter', 'https://x.example/')`)
+	exec(`INSERT INTO groups (id, name) VALUES (201, 'Teachers'), (202, 'Sixth form'), (203, 'By hand')`)
+	exec(`INSERT INTO login_groups (name, group_id) VALUES ('teachers', 201), ('sixth-form', 202)`)
+	exec(`INSERT INTO users VALUES ('head', 203)`)
+	e := pgEngine(db)
+	network := clientAt(e, "10.0.2.7").GroupID
+
+	signIn := func(name, groups string) int {
+		t.Helper()
+		exec(`INSERT INTO signin.codes (code_hash, service, username, expires_at, groups) VALUES ($1, 'filter', $2, now() + interval '1 minute', $3)`, HashSignInCode(name), name, groups)
+		req := get("https://x.example/")
+		req.RemoteAddr = "10.0.2.7:1"
+		if _, err := e.CompleteSignIn(req, name); err != nil {
+			t.Fatal(err)
+		}
+		return clientAt(e, "10.0.2.7").GroupID
+	}
+	for _, tt := range []struct {
+		name, groups string
+		want         int
+	}{
+		{"ann", `{everyone,teachers}`, 201},
+		{"both", `{sixth-form,teachers}`, 201}, // the first in the list, not in the token
+		{"cat", `{sixth-form}`, 202},
+		{"other", `{chess}`, network},
+		{"none", `{}`, network}, // and nothing is left from the person before
+		{"head", `{teachers}`, 203},
+	} {
+		if got := signIn(tt.name, tt.groups); got != tt.want {
+			t.Errorf("%s: group %d, want %d", tt.name, got, tt.want)
+		}
+	}
+
+	// Changing the links applies to people who are already signed in.
+	signIn("dan", `{sixth-form,teachers}`)
+	exec(`UPDATE login_groups SET position = 0 WHERE name = 'sixth-form'`)
+	if err := e.LoadSessions(); err != nil {
+		t.Fatal(err)
+	}
+	if got := clientAt(e, "10.0.2.7").GroupID; got != 202 {
+		t.Errorf("after reordering: group %d", got)
+	}
+}
+
 func TestPostgresActivityIsSaved(t *testing.T) {
 	db := newSchemaDB(t)
 	if _, err := db.Exec(`INSERT INTO client_sessions VALUES

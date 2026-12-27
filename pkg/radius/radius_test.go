@@ -266,4 +266,20 @@ func TestPostgresSessions(t *testing.T) {
 
 	send(message{status: stop, nas: "ap1", session: "3"})
 	expect("dan left", "")
+
+	// Login groups from a browser sign-in stay with the person, not the address.
+	if _, err := db.Exec(`INSERT INTO client_sessions (ip, username, source, started_at, updated_at, expires_at, login_groups)
+		VALUES ('10.0.0.7', 'ann', 'oidc', now(), now() - interval '1 minute', now() + interval '1 hour', '{staff}')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		user string
+		want int
+	}{{"ann", 1}, {"bob", 0}} {
+		send(message{status: start, nas: "ap1", session: "9" + step.user, user: step.user, ip: "10.0.0.7"})
+		var groups int
+		if err := db.QueryRow(`SELECT cardinality(login_groups) FROM client_sessions WHERE username = $1`, step.user).Scan(&groups); err != nil || groups != step.want {
+			t.Errorf("%s has %d login groups (err %v), want %d", step.user, groups, err, step.want)
+		}
+	}
 }
