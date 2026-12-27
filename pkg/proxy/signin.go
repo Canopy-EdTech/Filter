@@ -39,7 +39,7 @@ func (s *signInServer) challenge(req *http.Request) *http.Response {
 	login := s.engine.LoginURL()
 	if login == nil {
 		return s.page(req, http.StatusForbidden, "Sign-in is not set up",
-			"This network requires you to sign in, but no sign-in page has been configured. Please tell your administrator.", false)
+			"You need to sign in to open this, but no sign-in page has been configured. Please tell your administrator.", false)
 	}
 	if !isNavigation(req) {
 		resp := goproxy.NewResponse(req, goproxy.ContentTypeText, http.StatusForbidden, "sign-in required")

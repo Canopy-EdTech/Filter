@@ -34,6 +34,9 @@ const (
 	Accept Decision = iota
 	Block
 	Inspect
+	// AcceptSignedIn is Accept for people who have signed in. Everyone else
+	// must sign in first, whatever their group requires.
+	AcceptSignedIn
 )
 
 func (e *Engine) Decide(req *http.Request) Decision {
@@ -55,8 +58,8 @@ func (e *Engine) DecideWithReason(req *http.Request) (Decision, BlockReason) {
 
 	if rule, ok := lookupDomain(slot.Domains, host); ok && rule.Action == Block {
 		return Block, BlockReason{Reason: rule.Reason, AdminReason: rule.AdminReason}
-	} else if ok && rule.Action == Accept {
-		return Accept, BlockReason{}
+	} else if ok {
+		return rule.Action, BlockReason{}
 	}
 
 	return Inspect, BlockReason{}
@@ -212,6 +215,8 @@ func actionToDecision(action string) Decision {
 		return Block
 	case "accept":
 		return Accept
+	case "accept_sign_in":
+		return AcceptSignedIn
 	default:
 		return Inspect
 	}

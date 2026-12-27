@@ -49,6 +49,16 @@ Low-level settings live in `config.json` (copy `config.example.json`; the real f
 | `timezone` | `Local` | IANA zone (e.g. `Europe/Amsterdam`) that rule schedules are evaluated in |
 | `rule_refresh_interval` | `30s` | How often rules are re-read; edits in the database take effect within this time |
 
+### Actions
+
+| `action` in `rules` | Meaning |
+|---|---|
+| `block` | Nobody in the group can open the site |
+| `accept` | The site is never inspected over HTTPS, and works without signing in |
+| `accept_sign_in` | People must sign in first, even if their group doesn't require it. After that, the same as `accept` |
+
+Only domains can be accepted. With `accept_sign_in`, a connection that is already open keeps working after the person signs out, until the browser closes it. Don't use it for the site people sign in with, or nobody can.
+
 ### Assigning clients to groups
 
 Each client's group is decided by the IP address it connects to the proxy from, using the `group_networks` table:
@@ -98,7 +108,7 @@ INSERT INTO users (username, group_id) SELECT 'j.smith@school.example', id FROM 
 #### OpenID Connect
 
 1. Set up `canopy-signin` as described in the Dashboard repository, using the same database. The filter finds it by itself.
-2. Add `accept` rules for the provider's own domains (such as `accounts.google.com`) to every group that requires sign-in, or people can't reach the login page. **Accepted sites work without signing in**, so keep that list short.
+2. Add `accept` rules for the provider's own domains (such as `accounts.google.com`) to every group that requires sign-in, or people can't reach the login page. **Accepted sites work without signing in**, so keep that list short, and use `accept_sign_in` for other sites that must not be inspected.
 3. Require sign-in:
 
 ```sql
@@ -158,7 +168,7 @@ Schedule behavior:
 - Rules switch on and off at their exact start and end time, not on the hour.
 - A window whose start is after its end crosses midnight: `22:00`-`06:00` with Monday set runs from Monday 22:00 until Tuesday 06:00. The mask names the day the window starts, so Sunday's overnight window ends on Monday morning.
 - A rule with no schedule row is never active.
-- If two active rules disagree about the same domain, blocking wins; a more specific domain (`ok.example.com`) still overrides its parent (`example.com`).
+- If two active rules disagree about the same domain, the stricter one wins (`block`, then `accept_sign_in`, then `accept`); a more specific domain (`ok.example.com`) still overrides its parent (`example.com`).
 - If a refresh fails, the previous rules stay in force and the refresh is retried every few seconds. Only a failed first load leaves a group unfiltered.
 
 ## Running the tests

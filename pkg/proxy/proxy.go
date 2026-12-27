@@ -76,6 +76,20 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 			ctx.UserData = uninspected{}
 			return req, signIn.challenge(req)
 		}
+		if decision == filter.AcceptSignedIn {
+			if client.Username == "" {
+				ctx.UserData = uninspected{}
+				return req, signIn.challenge(req)
+			}
+			if req.URL.Scheme == "https" {
+				// The browser is still using the connection on which it was
+				// asked to sign in. Treat it like the tunnel that a new
+				// connection would get.
+				record(newEntry(blockingEngine, tunnelRequest(req), accesslog.Tunnel))
+				ctx.UserData = uninspected{}
+				return req, nil
+			}
+		}
 		if decision != filter.Block {
 			decision, blockReason = blockingEngine.CheckWithReason(req)
 		}
@@ -218,6 +232,9 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 		}
 
 		decision, blockReason := blockingEngine.DecideWithReason(req)
+		if decision == filter.AcceptSignedIn && blockingEngine.Client(req).Username != "" {
+			decision = filter.Accept
+		} // otherwise the request inside is answered with a sign-in
 		switch decision {
 		case filter.Block:
 			// Recorded when the request inside the tunnel is blocked.
@@ -244,8 +261,14 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 	}, nil
 }
 
+// tunnelRequest reduces req to what is known about a tunnel: client and host.
+func tunnelRequest(req *http.Request) *http.Request {
+	return &http.Request{Method: http.MethodConnect, URL: &url.URL{Scheme: "https", Host: req.URL.Host}, Host: req.URL.Host, RemoteAddr: req.RemoteAddr, Header: http.Header{}}
+}
+
 // uninspected marks a request whose response is neither scanned nor recorded:
-// the proxy's own pages (blocks are already reported) and the sign-in service.
+// the proxy's own pages (blocks are already reported), the sign-in service, and
+// sites accepted for people who signed in.
 type uninspected struct{}
 
 // maxRequestBodyInspect caps how much of a request payload is buffered for

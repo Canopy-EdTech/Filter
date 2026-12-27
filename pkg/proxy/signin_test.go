@@ -1,8 +1,13 @@
 package proxy
 
 import (
+	"bufio"
+	"crypto/tls"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -93,6 +98,90 @@ func TestE2EBlocksAfterSigningInNameTheUser(t *testing.T) {
 	assertBlockPage(t, resp, body)
 	if e := h.history.only(t, accesslog.Block); e.Username != "ann" {
 		t.Fatalf("entry %+v", e)
+	}
+}
+
+// The group itself doesn't require a sign-in here; the rule does.
+func TestE2EAcceptWithSignIn(t *testing.T) {
+	h := newHarness(t, map[int64][]fakedb.Rule{filter.DefaultGroupID: {
+		{Type: "domain", Pattern: "localhost", Action: "accept_sign_in"},
+		{Type: "keyword", Pattern: "forbidden words", Action: "block"},
+	}})
+	signedIn := fakedb.SignIn{LoginURL: loginURL, Sessions: []fakedb.Session{
+		{IP: "127.0.0.1", Username: "ann", Source: "oidc", Expires: time.Hour, HardEnd: time.Hour},
+	}}
+	h.db.SetSignIn(fakedb.SignIn{LoginURL: loginURL})
+	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "hello") })
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "forbidden words") }))
+	t.Cleanup(secure.Close)
+	secureURL := strings.Replace(secure.URL, "127.0.0.1", "localhost", 1) + "/private"
+
+	for _, target := range []string{asLocalhost(up) + "/x", secureURL} {
+		resp, _ := h.do(http.MethodGet, target, nil, navigate)
+		to, _ := url.Parse(resp.Header.Get("Location"))
+		if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(to.String(), loginURL+"?") || to.Query().Get("return") != target {
+			t.Fatalf("signed out, %s: %d to %q", target, resp.StatusCode, to)
+		}
+	}
+	if resp, body := h.do(http.MethodGet, up.URL, nil, navigate); resp.StatusCode != 200 || body != "hello" {
+		t.Fatalf("other sites: %d %q", resp.StatusCode, body)
+	}
+	if up.hits.Load() != 1 {
+		t.Fatal("the site was reached without a sign-in")
+	}
+
+	// Browsers open connections before they need them, so one from before the
+	// sign-in can carry requests after it.
+	h.handler.Tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} // the test server's certificate
+	raw, err := net.Dial("tcp", h.proxyURL.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	raw.SetDeadline(time.Now().Add(10 * time.Second))
+	secureHost := strings.TrimPrefix(strings.TrimSuffix(secureURL, "/private"), "https://")
+	fmt.Fprintf(raw, "CONNECT %[1]s HTTP/1.1\r\nHost: %[1]s\r\n\r\n", secureHost)
+	if resp, err := http.ReadResponse(bufio.NewReader(raw), nil); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("CONNECT: %v, %v", resp, err)
+	}
+	early := tls.Client(raw, &tls.Config{ServerName: "localhost", RootCAs: h.client.Transport.(*http.Transport).TLSClientConfig.RootCAs})
+	if err := early.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+
+	h.db.SetSignIn(signedIn)
+	if err := h.engine.LoadSessions(); err != nil {
+		t.Fatal(err)
+	}
+	if resp, body := h.do(http.MethodGet, asLocalhost(up), nil, navigate); resp.StatusCode != 200 || body != "hello" {
+		t.Fatalf("signed in: %d %q", resp.StatusCode, body)
+	}
+	fmt.Fprintf(early, "GET /private HTTP/1.1\r\nHost: %s\r\n\r\n", secureHost)
+	resp, err := http.ReadResponse(bufio.NewReader(early), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body, _ := io.ReadAll(resp.Body); resp.StatusCode != 200 || string(body) != "forbidden words" {
+		t.Fatalf("connection from before the sign-in: %d %q", resp.StatusCode, body)
+	}
+	// A new connection is a tunnel to the site's own certificate, which the
+	// client doesn't trust.
+	h.client.CloseIdleConnections()
+	if resp, err := h.client.Get(secureURL); err == nil {
+		resp.Body.Close()
+		t.Fatal("the connection was decrypted")
+	}
+	var tunnels int
+	for _, e := range h.history.all() {
+		if e.Kind == accesslog.Tunnel {
+			tunnels++
+			if e.Username != "ann" || e.Host != "localhost" || e.URL != "" {
+				t.Errorf("entry %+v", e)
+			}
+		}
+	}
+	if tunnels != 2 { // the recorder used here keeps repeats
+		t.Errorf("%d tunnels recorded", tunnels)
 	}
 }
 

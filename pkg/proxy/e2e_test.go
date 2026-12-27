@@ -57,6 +57,8 @@ type harness struct {
 	proxy     *httptest.Server
 	proxyURL  *url.URL
 	client    *http.Client
+	engine    *filter.Engine
+	handler   *goproxy.ProxyHttpServer
 	logs      *syncBuffer
 	history   *fakeRecorder
 	db        *fakedb.DB
@@ -109,6 +111,8 @@ func newHarness(t *testing.T, rules map[int64][]fakedb.Rule, networks ...map[str
 		t:        t,
 		proxy:    ps,
 		proxyURL: proxyURL,
+		engine:   engine,
+		handler:  srv.Handler.(*goproxy.ProxyHttpServer),
 		logs:     logs,
 		history:  history,
 		db:       fake,

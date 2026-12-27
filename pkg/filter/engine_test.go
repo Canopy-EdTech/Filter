@@ -441,7 +441,7 @@ func TestConcurrentSlotLoadHitsDatabaseOnce(t *testing.T) {
 
 func TestActionToDecision(t *testing.T) {
 	for in, want := range map[string]Decision{
-		"block": Block, "BLOCK": Block, "accept": Accept, "Accept": Accept, "": Inspect, "nope": Inspect,
+		"block": Block, "BLOCK": Block, "accept": Accept, "Accept": Accept, "accept_sign_in": AcceptSignedIn, "": Inspect, "nope": Inspect,
 	} {
 		if got := actionToDecision(in); got != want {
 			t.Errorf("actionToDecision(%q) = %v, want %v", in, got, want)

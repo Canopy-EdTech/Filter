@@ -342,7 +342,7 @@ func compile(rules []*scheduledRule, t time.Time) (CompiledSlot, time.Time, erro
 			if domain == "" {
 				continue
 			}
-			// If rules disagree about a domain, blocking wins over accepting.
+			// If rules disagree about a domain, the stricter one wins.
 			if existing, ok := domains[domain]; ok && priority(existing.Action) > priority(decision) {
 				continue
 			}
@@ -372,6 +372,8 @@ func compile(rules []*scheduledRule, t time.Time) (CompiledSlot, time.Time, erro
 func priority(d Decision) int {
 	switch d {
 	case Block:
+		return 3
+	case AcceptSignedIn:
 		return 2
 	case Accept:
 		return 1

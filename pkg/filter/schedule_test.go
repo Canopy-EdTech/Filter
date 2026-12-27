@@ -448,6 +448,16 @@ func TestConflictingDomainRulesBlockWins(t *testing.T) {
 	}
 }
 
+func TestConflictingAcceptRulesNeedASignIn(t *testing.T) {
+	accept, signIn := domainRule("dup.example", "accept", nil), domainRule("dup.example", "accept_sign_in", nil)
+	for _, rules := range [][]fakedb.Rule{{accept, signIn}, {signIn, accept}} {
+		e, _, _ := newScheduledEngine(t, monday("12:00:00"), map[int64][]fakedb.Rule{1: rules})
+		if d, _ := e.DecideWithReason(get("https://dup.example/")); d != AcceptSignedIn {
+			t.Errorf("decision = %v, want AcceptSignedIn", d)
+		}
+	}
+}
+
 func TestConflictingRulesOnlyConflictWhileBothAreActive(t *testing.T) {
 	e, _, clock := newScheduledEngine(t, monday("08:00:00"), map[int64][]fakedb.Rule{
 		1: {
