@@ -1,5 +1,4 @@
--- Adds sign-in. New databases get this from schema.sql.
-BEGIN;
+-- Adds sign-in.
 
 -- Which person is using which client address. The filter reads these tables;
 -- canopy-signin and canopy-radius (and the filter itself, when a browser
@@ -45,4 +44,3 @@ CREATE TABLE sign_in_settings (
 );
 INSERT INTO sign_in_settings DEFAULT VALUES;
 
-COMMIT;

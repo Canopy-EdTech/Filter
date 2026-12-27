@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Canopy-EdTech/Filter/internal/fakedb"
+	"github.com/Canopy-EdTech/Filter/internal/pgtest"
 )
 
 func clientAt(e *Engine, ip string) Client {
@@ -98,18 +99,48 @@ func TestIsLoginServer(t *testing.T) {
 
 func TestPostgresSignInCodes(t *testing.T) {
 	db := newSchemaDB(t)
-	if _, err := db.Exec(`INSERT INTO sign_in_codes VALUES ($1, 'ann', now() + interval '1 minute'), ($2, 'old', now() - interval '1 second')`,
-		HashSignInCode("good"), HashSignInCode("expired")); err != nil {
+	e := pgEngine(db)
+	if err := e.LoadSessions(); err != nil || e.LoginURL() != nil {
+		t.Fatalf("without canopy-signin: %v, %v", e.LoginURL(), err)
+	}
+
+	// canopy-signin is set up while the filter runs.
+	if _, err := db.Exec(pgtest.ReadSQL(t, "testdata/signin.sql")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.LoadSessions(); err != nil || e.LoginURL() != nil {
+		t.Fatalf("before canopy-signin started: %v, %v", e.LoginURL(), err)
+	}
+	if _, err := db.Exec(`INSERT INTO signin.settings (login_url) VALUES ('https://signin.example/login'); INSERT INTO signin.services VALUES ('dashboard', 'https://x.example/')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.LoadSessions(); err != nil || e.LoginURL() == nil {
+		t.Fatalf("with canopy-signin: %v, %v", e.LoginURL(), err)
+	}
+	if _, err := db.Exec(`UPDATE sign_in_settings SET browser_sign_in = FALSE`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.LoadSessions(); err != nil || e.LoginURL() != nil {
+		t.Fatalf("switched off: %v, %v", e.LoginURL(), err)
+	}
+	var complete string
+	if err := db.QueryRow(`SELECT complete_url FROM signin.services WHERE id = 'filter'`).Scan(&complete); err != nil || complete != "https://signin.canopy.internal/complete" {
+		t.Fatalf("registered %q, %v", complete, err)
+	}
+
+	if _, err := db.Exec(`INSERT INTO signin.codes (code_hash, service, username, expires_at) VALUES
+		($1, 'filter', 'ann', now() + interval '1 minute'), ($2, 'filter', 'old', now() - interval '1 second'),
+		($3, 'dashboard', 'ann', now() + interval '1 minute')`,
+		HashSignInCode("good"), HashSignInCode("expired"), HashSignInCode("for the dashboard")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO users VALUES ('ann', 99)`); err != nil {
 		t.Fatal(err)
 	}
-	e := pgEngine(db)
 	req := get("https://x.example/")
 	req.RemoteAddr = "10.0.2.7:1"
 
-	for _, code := range []string{"", "unknown", "expired"} {
+	for _, code := range []string{"", "unknown", "expired", "for the dashboard"} {
 		if _, err := e.CompleteSignIn(req, code); !errors.Is(err, ErrInvalidCode) {
 			t.Errorf("code %q: %v", code, err)
 		}

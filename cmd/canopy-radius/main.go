@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"flag"
 	"fmt"
 	"net"
@@ -13,9 +12,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Canopy-EdTech/Filter/db"
 	"github.com/Canopy-EdTech/Filter/pkg/config"
 	"github.com/Canopy-EdTech/Filter/pkg/radius"
-	_ "github.com/lib/pq"
 )
 
 func main() {
@@ -39,21 +38,17 @@ func run(path string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	db, err := sql.Open("postgres", cfg.DatabaseURL)
+	pool, err := db.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
-		return err
+		return fmt.Errorf("open or upgrade the database: %w", err)
 	}
-	defer db.Close()
-	db.SetMaxOpenConns(10)
-	if _, err := db.ExecContext(ctx, `SELECT 1 FROM client_sessions LIMIT 1`); err != nil {
-		return fmt.Errorf("check database (existing databases need db/migrations/003_sign_in.sql): %w", err)
-	}
+	defer pool.Close()
 
 	conn, err := net.ListenPacket("udp", cfg.ListenAddr)
 	if err != nil {
 		return err
 	}
-	server := radius.New(cfg, radius.Postgres{DB: db}, logger)
+	server := radius.New(cfg, radius.Postgres{DB: pool}, logger)
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)

@@ -1,5 +1,4 @@
--- Adds browsing history. New databases get this from schema.sql.
-BEGIN;
+-- Adds browsing history.
 
 -- Browsing history written by the filter: page visits, blocked requests and
 -- connections to accepted sites. Partitioned by UTC day so that old logs can
@@ -72,4 +71,3 @@ BEGIN
 END;
 $$;
 
-COMMIT;

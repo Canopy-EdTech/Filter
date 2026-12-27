@@ -1,10 +1,10 @@
-// Package pgtest gives tests an isolated schema in a real Postgres database.
+// Package pgtest gives tests their own database in a real Postgres server.
 package pgtest
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Canopy-EdTech/Filter/db"
 	_ "github.com/lib/pq"
 )
 
@@ -26,52 +27,40 @@ func ReadSQL(t testing.TB, name string) string {
 	return string(data)
 }
 
-// NewDB creates an isolated schema, applies db/schema.sql to it, and
-// returns a connection pool whose search_path points at that schema.
+// NewDB creates a database with the filter's tables and drops it after the
+// test.
 func NewDB(t testing.TB) *sql.DB {
+	t.Helper()
+	pool, err := db.Open(context.Background(), NewEmptyDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pool.Close() })
+	return pool
+}
+
+// NewEmptyDB is like NewDB, but creates no tables and returns the address.
+// TEST_DATABASE_URL must allow creating databases; tests are skipped without it.
+func NewEmptyDB(t testing.TB) string {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL not set; skipping Postgres tests")
 	}
-
-	admin, err := sql.Open("postgres", dsn)
+	server, err := sql.Open("postgres", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { admin.Close() })
-	if err := admin.Ping(); err != nil {
-		t.Fatalf("cannot reach TEST_DATABASE_URL: %v", err)
+	t.Cleanup(func() { server.Close() })
+	name := "filter_test_" + strings.ToLower(rand.Text())
+	if _, err := server.Exec("CREATE DATABASE " + name); err != nil {
+		t.Fatalf("create test database: %v", err)
 	}
-
-	suffix := make([]byte, 6)
-	rand.Read(suffix)
-	schema := "filter_test_" + hex.EncodeToString(suffix)
-	if _, err := admin.Exec("CREATE SCHEMA " + schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { admin.Exec("DROP SCHEMA " + schema + " CASCADE") })
-
+	t.Cleanup(func() { server.Exec("DROP DATABASE " + name + " WITH (FORCE)") })
 	u, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := u.Query()
-	q.Set("search_path", schema)
-	u.RawQuery = q.Encode()
-
-	db, err := sql.Open("postgres", u.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-
-	var path string
-	if err := db.QueryRow("SHOW search_path").Scan(&path); err != nil || !strings.Contains(path, schema) {
-		t.Fatalf("search_path = %q (err %v), want %s", path, err, schema)
-	}
-	if _, err := db.Exec(ReadSQL(t, "schema.sql")); err != nil {
-		t.Fatalf("apply schema.sql: %v", err)
-	}
-	return db
+	u.Path = "/" + name
+	return u.String()
 }

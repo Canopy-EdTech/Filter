@@ -2,7 +2,6 @@ package accesslog
 
 import (
 	"net/netip"
-	"strings"
 	"testing"
 	"time"
 
@@ -179,15 +178,5 @@ func TestPostgresRetention(t *testing.T) {
 	}
 	if _, err := db.Exec(`UPDATE log_settings SET retention_days = 0`); err == nil {
 		t.Fatal("retention of 0 days accepted")
-	}
-}
-
-func TestMigrationsMatchSchema(t *testing.T) {
-	for _, name := range []string{"002_access_log.sql", "003_sign_in.sql"} {
-		_, body, _ := strings.Cut(pgtest.ReadSQL(t, "migrations/"+name), "BEGIN;\n")
-		body, _, _ = strings.Cut(body, "\nCOMMIT;")
-		if !strings.Contains(pgtest.ReadSQL(t, "schema.sql"), strings.TrimSpace(body)) {
-			t.Errorf("%s and schema.sql have drifted apart", name)
-		}
 	}
 }

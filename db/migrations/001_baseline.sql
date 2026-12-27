@@ -1,6 +1,14 @@
+-- The filter's tables, in the "filter" schema. Databases older than this file
+-- reach the same state through db/legacy. Never edit it once released: add
+-- another numbered file instead.
 CREATE TABLE groups (
     id   SERIAL PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE CHECK (name <> '')
+    name TEXT NOT NULL UNIQUE CHECK (name <> ''),
+    -- Clients in this group must sign in before they can browse.
+    require_sign_in BOOLEAN NOT NULL DEFAULT FALSE,
+    -- Search engines and YouTube only show filtered results.
+    safe_search     BOOLEAN NOT NULL DEFAULT FALSE,
+    youtube_mode    TEXT NOT NULL DEFAULT 'off' CHECK (youtube_mode IN ('off', 'moderate', 'strict'))
 );
 
 -- Group 1 applies to every client outside group_networks, so it must exist.
@@ -107,13 +115,6 @@ BEGIN
 END;
 $$;
 
--- Which person is using which client address. The filter reads these tables;
--- canopy-signin and canopy-radius (and the filter itself, when a browser
--- completes a sign-in) write sessions to them.
-
--- Clients in these groups must sign in before they can browse.
-ALTER TABLE groups ADD COLUMN require_sign_in BOOLEAN NOT NULL DEFAULT FALSE;
-
 -- People who belong to a particular group. Anyone signed in but not listed
 -- gets the group of the network they are on. Names are stored in lower case.
 CREATE TABLE users (
@@ -122,7 +123,9 @@ CREATE TABLE users (
 );
 CREATE INDEX idx_users_group_id ON users(group_id);
 
--- Current sessions, one per address. History is kept in access_log.
+-- Which person is using which client address, one per address. Written by
+-- canopy-radius, and by the filter when a browser completes a sign-in. History
+-- is kept in access_log.
 CREATE TABLE client_sessions (
     ip         INET PRIMARY KEY,
     username   TEXT NOT NULL CHECK (username <> '' AND username = lower(username)),
@@ -134,25 +137,12 @@ CREATE TABLE client_sessions (
 );
 CREATE INDEX idx_client_sessions_source ON client_sessions(source, source_id);
 
--- One-time codes that carry a completed OpenID Connect sign-in from
--- canopy-signin to the filter, which knows the browser's real address.
-CREATE TABLE sign_in_codes (
-    code_hash  BYTEA PRIMARY KEY,
-    username   TEXT NOT NULL,
-    expires_at TIMESTAMPTZ NOT NULL
-);
-
 -- A single row of settings for browser sign-ins.
 CREATE TABLE sign_in_settings (
     singleton    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
-    login_url    TEXT CHECK (login_url ~ '^https?://'), -- e.g. https://signin.example.org/login
     idle_minutes INTEGER NOT NULL DEFAULT 30 CHECK (idle_minutes BETWEEN 2 AND 1440),
-    max_hours    INTEGER NOT NULL DEFAULT 10 CHECK (max_hours BETWEEN 1 AND 720)
+    max_hours    INTEGER NOT NULL DEFAULT 10 CHECK (max_hours BETWEEN 1 AND 720),
+    -- Whether browsers are sent to canopy-signin, if that is running.
+    browser_sign_in BOOLEAN NOT NULL DEFAULT TRUE
 );
 INSERT INTO sign_in_settings DEFAULT VALUES;
-
--- Search engines and YouTube only show filtered results to groups with these
--- switched on.
-ALTER TABLE groups
-    ADD COLUMN safe_search  BOOLEAN NOT NULL DEFAULT FALSE,
-    ADD COLUMN youtube_mode TEXT NOT NULL DEFAULT 'off' CHECK (youtube_mode IN ('off', 'moderate', 'strict'));

@@ -1,6 +1,5 @@
 -- Upgrades a database created before the groups and group_networks tables
--- existed. New databases get the same result from schema.sql alone.
-BEGIN;
+-- existed.
 
 CREATE TABLE groups (
     id   SERIAL PRIMARY KEY,
@@ -23,4 +22,3 @@ CREATE TABLE group_networks (
 
 CREATE INDEX idx_group_networks_group_id ON group_networks(group_id);
 
-COMMIT;

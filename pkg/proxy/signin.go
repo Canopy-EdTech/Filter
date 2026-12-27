@@ -54,6 +54,7 @@ func (s *signInServer) challenge(req *http.Request) *http.Response {
 	}
 	to := *login
 	query := to.Query()
+	query.Set("service", filter.SignInService)
 	query.Set("return", target)
 	to.RawQuery = query.Encode()
 	return redirect(req, to.String())

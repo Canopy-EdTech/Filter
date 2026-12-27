@@ -68,28 +68,24 @@ SELECT '10.20.0.0/16', id FROM groups WHERE name = 'Staff';
 
 ### Database setup
 
-New databases only need `db/schema.sql`. Older databases need the migrations they are missing, in order, before the filter is upgraded:
+The filter and `canopy-radius` create and upgrade their tables when they start, in a Postgres schema called `filter`. Databases set up by hand with older versions are recognised, and their tables are moved there with all their data. Back up before upgrading:
 
 ```bash
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/001_groups.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/002_access_log.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/003_sign_in.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/004_safe_search.sql
+pg_dump "$DATABASE_URL" -f canopy-backup.sql
 ```
+
+- The database user must be allowed to create schemas, and must own any older tables.
+- Upgrade every filter that shares the database at the same time. Older versions stop working once the tables have moved.
+- To run the SQL in this file, start `psql` and enter `SET search_path TO filter;` first. `db/seed.sql` adds example rules.
 
 ### Sign-in
 
-The filter can follow people instead of networks. Two optional programs record who is using which address; both only talk to the database, never to the filter:
+The filter can follow people instead of networks. Two optional programs tell it who is using which address; both only talk to the database, never to the filter:
 
-| Program | Use it when | Config |
-|---|---|---|
-| `canopy-signin` | People should sign in with Google, Microsoft or any other OpenID Connect provider | `signin.json` (copy `signin.example.json`) |
-| `canopy-radius` | The Wi-Fi already has personal logins and can send RADIUS accounting | `radius.json` (copy `radius.example.json`) |
-
-```bash
-go build ./cmd/canopy-signin
-go build ./cmd/canopy-radius
-```
+| Program | Use it when |
+|---|---|
+| `canopy-signin` | People should sign in with Google, Microsoft or any other OpenID Connect provider. It is the login service for all Canopy products, and lives in the Dashboard repository. |
+| `canopy-radius` | The Wi-Fi already has personal logins and can send RADIUS accounting. Copy `radius.example.json` to `radius.json`, then `go build ./cmd/canopy-radius`. |
 
 If both report the same address, the most recent report wins.
 
@@ -101,15 +97,15 @@ INSERT INTO users (username, group_id) SELECT 'j.smith@school.example', id FROM 
 
 #### OpenID Connect
 
-1. Register a web application with your provider, with the redirect address `https://signin.school.example/callback`, and fill in `signin.json`. For Microsoft, the issuer is `https://login.microsoftonline.com/<tenant id>/v2.0` and `username_claim` is usually `preferred_username`. For Nextcloud (the "OIDC Identity Provider" app), the issuer is the address of your Nextcloud, and users need a verified email address.
+1. Set up `canopy-signin` as described in the Dashboard repository, using the same database. The filter finds it by itself.
 2. Add `accept` rules for the provider's own domains (such as `accounts.google.com`) to every group that requires sign-in, or people can't reach the login page. **Accepted sites work without signing in**, so keep that list short.
-3. Turn it on:
+3. Require sign-in:
 
 ```sql
-UPDATE sign_in_settings SET login_url = 'https://signin.school.example/login';
 UPDATE groups SET require_sign_in = TRUE WHERE name = 'Default';
 ```
 
+- If you only use RADIUS, turn browser sign-in off: `UPDATE sign_in_settings SET browser_sign_in = FALSE;`.
 - Don't require sign-in for groups with printers and other devices that have no browser.
 - A sign-in belongs to an IP address. It ends after 30 minutes without traffic or after 10 hours (`idle_minutes` and `max_hours` in `sign_in_settings`). If another device gets the same address before then, it is treated as the same person.
 - `https://signin.canopy.internal/` shows who is signed in and has a sign-out button. It only exists inside the proxy. Signing out there does not sign out of the Google or Microsoft account.
@@ -171,7 +167,7 @@ Schedule behavior:
 go test ./...
 ```
 
-The Postgres tests run the real queries and `db/schema.sql`, and are skipped unless `TEST_DATABASE_URL` is set. Each test works in its own temporary schema, so any database you point it at is left untouched, but use a throwaway one:
+The Postgres tests run the real queries and upgrades, and are skipped unless `TEST_DATABASE_URL` is set. Each test creates its own temporary database, so use a throwaway server:
 
 ```bash
 docker run --rm -d --name canopy-test-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=canopy_test -p 54329:5432 postgres:17

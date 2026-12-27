@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"database/sql"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -14,12 +13,12 @@ import (
 	"time"
 	_ "time/tzdata" // embed the zone database so timezone names work in minimal containers
 
+	"github.com/Canopy-EdTech/Filter/db"
 	"github.com/Canopy-EdTech/Filter/pkg/accesslog"
 	"github.com/Canopy-EdTech/Filter/pkg/config"
 	"github.com/Canopy-EdTech/Filter/pkg/filter"
 	"github.com/Canopy-EdTech/Filter/pkg/proxy"
 	"github.com/elazarl/goproxy"
-	_ "github.com/lib/pq"
 )
 
 func main() {
@@ -39,18 +38,12 @@ func main() {
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
 
-	db, err := sql.Open("postgres", cfg.Database.URL)
+	pool, err := db.Open(context.Background(), cfg.Database.URL)
 	if err != nil {
-		logger.Error("Failed to open database connection", "error", err)
+		logger.Error("Failed to open or upgrade the database", "error", err)
 		os.Exit(1)
 	}
-	defer db.Close()
-	db.SetMaxOpenConns(20)
-
-	if err := db.Ping(); err != nil {
-		logger.Error("Failed to reach database", "error", err)
-		os.Exit(1)
-	}
+	defer pool.Close()
 
 	loc, err := cfg.Location()
 	if err != nil {
@@ -64,20 +57,20 @@ func main() {
 	}
 	logger.Info("Rule schedules use timezone", "timezone", loc.String(), "rule_refresh_interval", refresh.String(), "local_time", time.Now().In(loc).Format(time.RFC3339))
 
-	blockingEngine := filter.NewEngine(db, filter.WithLocation(loc), filter.WithRefreshInterval(refresh), filter.WithLogger(logger))
+	blockingEngine := filter.NewEngine(pool, filter.WithLocation(loc), filter.WithRefreshInterval(refresh), filter.WithLogger(logger))
 	if err := blockingEngine.LoadNetworks(); err != nil {
-		logger.Error("Failed to load group networks; existing databases need db/migrations/001_groups.sql", "error", err)
+		logger.Error("Failed to load group networks", "error", err)
 		os.Exit(1)
 	}
 
 	if err := blockingEngine.LoadSessions(); err != nil {
-		logger.Error("Failed to load client sessions; existing databases need db/migrations/003_sign_in.sql and 004_safe_search.sql", "error", err)
+		logger.Error("Failed to load client sessions", "error", err)
 		os.Exit(1)
 	}
 
-	recorder, err := accesslog.New(db, logger)
+	recorder, err := accesslog.New(pool, logger)
 	if err != nil {
-		logger.Error("Failed to prepare the access log; existing databases need db/migrations/002_access_log.sql", "error", err)
+		logger.Error("Failed to prepare the access log", "error", err)
 		os.Exit(1)
 	}
 	defer recorder.Close()

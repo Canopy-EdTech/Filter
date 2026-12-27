@@ -22,6 +22,13 @@ import (
 // address they really have.
 const SignInHost = "signin.canopy.internal"
 
+// SignInService is the filter's name at canopy-signin, the login service that
+// all Canopy products share. It has its own tables in the "signin" schema: the
+// filter registers itself in signin.services, sends browsers to the login page
+// in signin.settings, and gets them back with a one-time code that it looks up
+// in signin.codes.
+const SignInService = "filter"
+
 const (
 	// sessionRefresh is how often sessions are re-read from the database.
 	sessionRefresh = 2 * time.Second
@@ -78,6 +85,8 @@ type identityState struct {
 	loginURL  *url.URL
 	idle      time.Duration
 	refreshAt time.Time
+
+	registered bool // with canopy-signin; guarded by reloadMu
 }
 
 // Client identifies the sender of a request by its address: a signed-in
@@ -212,8 +221,15 @@ LEFT JOIN users u ON u.username = s.username
 LEFT JOIN sign_in_settings g ON TRUE
 WHERE s.expires_at > now()`
 
-	signInSettingsQuery = `SELECT COALESCE(login_url, ''), idle_minutes FROM sign_in_settings`
-	groupSettingsQuery  = `SELECT id, require_sign_in, safe_search, youtube_mode FROM groups`
+	signInSettingsQuery = `SELECT browser_sign_in, idle_minutes FROM sign_in_settings`
+
+	// canopy-signin is optional, and may be set up after the filter.
+	signInInstalledQuery = `SELECT to_regclass('signin.services') IS NOT NULL`
+	registerQuery        = `
+INSERT INTO signin.services (id, complete_url) VALUES ($1, $2)
+ON CONFLICT (id) DO UPDATE SET complete_url = EXCLUDED.complete_url`
+	loginURLQuery      = `SELECT login_url FROM signin.settings`
+	groupSettingsQuery = `SELECT id, require_sign_in, safe_search, youtube_mode FROM groups`
 )
 
 // reloadSessions must be called with reloadMu held.
@@ -286,26 +302,22 @@ func (e *Engine) querySessions(extended map[netip.Addr]struct{}) (*identityState
 		return nil, fmt.Errorf("load sessions: %w", err)
 	}
 
+	browserSignIn := false
 	err = e.queryRows(ctx, signInSettingsQuery, func(rows *sql.Rows) error {
-		var (
-			login string
-			idle  int
-		)
-		if err := rows.Scan(&login, &idle); err != nil {
+		var idle int
+		if err := rows.Scan(&browserSignIn, &idle); err != nil {
 			return err
 		}
 		next.idle = time.Duration(idle) * time.Minute
-		if login != "" {
-			u, err := url.Parse(login)
-			if err != nil || u.Hostname() == "" {
-				return fmt.Errorf("login_url %q is not a valid URL", login)
-			}
-			next.loginURL = u
-		}
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("load sign-in settings: %w", err)
+	}
+	if browserSignIn {
+		if next.loginURL, err = e.queryLoginURL(ctx); err != nil {
+			return nil, fmt.Errorf("load login page: %w", err)
+		}
 	}
 
 	err = e.queryRows(ctx, groupSettingsQuery, func(rows *sql.Rows) error {
@@ -323,6 +335,33 @@ func (e *Engine) querySessions(extended map[netip.Addr]struct{}) (*identityState
 		return nil, fmt.Errorf("load group settings: %w", err)
 	}
 	return next, nil
+}
+
+// queryLoginURL returns the login page of canopy-signin, or nil if that has
+// not been set up. It must be called with reloadMu held.
+func (e *Engine) queryLoginURL(ctx context.Context) (*url.URL, error) {
+	if !e.identity.registered {
+		var installed bool
+		if err := e.db.QueryRowContext(ctx, signInInstalledQuery).Scan(&installed); err != nil || !installed {
+			return nil, err
+		}
+		if _, err := e.db.ExecContext(ctx, registerQuery, SignInService, "https://"+SignInHost+"/complete"); err != nil {
+			return nil, err
+		}
+		e.identity.registered = true
+	}
+	var login string
+	if err := e.db.QueryRowContext(ctx, loginURLQuery).Scan(&login); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil // canopy-signin has not started yet
+		}
+		return nil, err
+	}
+	u, err := url.Parse(login)
+	if err != nil || u.Hostname() == "" {
+		return nil, fmt.Errorf("%q is not a valid URL", login)
+	}
+	return u, nil
 }
 
 func (e *Engine) queryRows(ctx context.Context, query string, scan func(*sql.Rows) error) error {
@@ -347,7 +386,7 @@ func HashSignInCode(code string) []byte {
 
 const completeSignInQuery = `
 WITH code AS (
-    DELETE FROM sign_in_codes WHERE code_hash = $1 AND expires_at > now() RETURNING username
+    DELETE FROM signin.codes WHERE code_hash = $1 AND service = $3 AND expires_at > now() RETURNING username
 )
 INSERT INTO client_sessions (ip, username, source, started_at, updated_at, expires_at)
 SELECT $2::inet, code.username, 'oidc', now(), now(),
@@ -367,7 +406,7 @@ func (e *Engine) CompleteSignIn(req *http.Request, code string) (username string
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
 	defer cancel()
-	err = e.db.QueryRowContext(ctx, completeSignInQuery, HashSignInCode(code), addr.String()).Scan(&username)
+	err = e.db.QueryRowContext(ctx, completeSignInQuery, HashSignInCode(code), addr.String(), SignInService).Scan(&username)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrInvalidCode
 	}

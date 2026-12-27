@@ -135,7 +135,7 @@ func (driverImpl) Open(dsn string) (driver.Conn, error) {
 type conn struct{ db *DB }
 
 func (c *conn) Prepare(query string) (driver.Stmt, error) {
-	for _, table := range []string{"client_sessions", "sign_in_settings", "require_sign_in"} {
+	for _, table := range []string{"client_sessions", "sign_in_settings", "signin.services", "signin.settings", "require_sign_in"} {
 		if strings.Contains(query, table) {
 			return &signInStmt{stmt{db: c.db}, table}, nil
 		}
@@ -215,7 +215,15 @@ func (s *signInStmt) Query([]driver.Value) (driver.Rows, error) {
 		}
 		return out, nil
 	case "sign_in_settings":
-		return &rows{columns: []string{"login_url", "idle"}, data: [][]driver.Value{{in.LoginURL, int64(in.IdleMinutes)}}}, nil
+		return &rows{columns: []string{"browser_sign_in", "idle"}, data: [][]driver.Value{{true, int64(in.IdleMinutes)}}}, nil
+	case "signin.services":
+		return &rows{columns: []string{"installed"}, data: [][]driver.Value{{true}}}, nil
+	case "signin.settings":
+		out := &rows{columns: []string{"login_url"}}
+		if in.LoginURL != "" {
+			out.data = append(out.data, []driver.Value{in.LoginURL})
+		}
+		return out, nil
 	default:
 		out := &rows{columns: []string{"id", "require_sign_in", "safe_search", "youtube_mode"}}
 		for _, id := range []int{1, 2, 99} { // the groups tests use

@@ -8,16 +8,14 @@ import (
 	"github.com/Canopy-EdTech/Filter/internal/pgtest"
 )
 
-// These tests run the real rules query and db/schema.sql against Postgres.
-// They are skipped unless TEST_DATABASE_URL points at a database the tests may
-// create temporary schemas in, e.g.
+// These tests run the real queries and migrations against Postgres. They are
+// skipped unless TEST_DATABASE_URL points at a server where the tests may
+// create databases, e.g.
 //
 //	docker run --rm -d -e POSTGRES_PASSWORD=test -e POSTGRES_DB=canopy_test -p 54329:5432 postgres:17
 //	TEST_DATABASE_URL='postgres://postgres:test@localhost:54329/canopy_test?sslmode=disable' go test ./pkg/filter/
 //
-// Each test works in its own throwaway schema, so existing data is untouched.
-
-func readSQL(t *testing.T, name string) string { return pgtest.ReadSQL(t, name) }
+// Each test works in its own throwaway database, so existing data is untouched.
 
 // newSchemaDB is pgtest.NewDB plus the groups and networks these tests use.
 func newSchemaDB(t *testing.T) *sql.DB {
@@ -109,7 +107,7 @@ func blockedDomain(e *Engine, host string, group string) bool {
 
 func TestPostgresSchemaAndSeed(t *testing.T) {
 	db := newSchemaDB(t)
-	if _, err := db.Exec(readSQL(t, "seed.sql")); err != nil {
+	if _, err := db.Exec(pgtest.ReadSQL(t, "seed.sql")); err != nil {
 		t.Fatalf("apply seed.sql: %v", err)
 	}
 
@@ -240,13 +238,6 @@ func TestPostgresDeletingRuleCascades(t *testing.T) {
 	}
 	if blockedDomain(pgEngine(db), "gone.example", "") {
 		t.Error("deleted rule still applies")
-	}
-}
-
-func TestPostgresSchemaCannotBeAppliedTwice(t *testing.T) {
-	db := newSchemaDB(t)
-	if _, err := db.Exec(readSQL(t, "schema.sql")); err == nil {
-		t.Fatal("re-applying schema.sql should fail on existing tables")
 	}
 }
 
@@ -391,35 +382,6 @@ func TestPostgresNetworksChooseTheGroup(t *testing.T) {
 		if got := groupOf(e, remote); got != want {
 			t.Errorf("client %s: group %d, want %d", remote, got, want)
 		}
-	}
-}
-
-// Undo the groups change to get the previous schema, then migrate it.
-func TestPostgresGroupsMigration(t *testing.T) {
-	db := newSchemaDB(t)
-	addRule(t, db, "domain", "kept.example", "block", []int{1, 99}, [3]any{"00:00:00", "23:59:59.999999", 127})
-	if _, err := db.Exec(`DROP TABLE users; DROP TABLE group_networks;
-		ALTER TABLE rule_groups DROP CONSTRAINT rule_groups_group_id_fkey;
-		DROP TABLE groups;`); err != nil {
-		t.Fatal(err)
-	}
-	if err := pgEngine(db).LoadNetworks(); err == nil {
-		t.Fatal("an unmigrated database should be reported")
-	}
-
-	if _, err := db.Exec(readSQL(t, "migrations/001_groups.sql")); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	e := pgEngine(db)
-	if err := e.LoadNetworks(); err != nil {
-		t.Fatal(err)
-	}
-	if !blockedDomain(e, "kept.example", "") {
-		t.Error("existing rule lost")
-	}
-	var id int
-	if err := db.QueryRow("INSERT INTO groups (name) VALUES ('New') RETURNING id").Scan(&id); err != nil || id != 100 {
-		t.Errorf("next group id = %d (err %v), want 100", id, err)
 	}
 }
 
