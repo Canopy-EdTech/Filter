@@ -166,6 +166,14 @@ The filter writes to the `access_log` table. `kind` is one of:
 - Sites that load content without opening a new page, such as YouTube, only show the first page.
 - Entries are written in the background. If the database is down for long enough to fill the queue (50,000 entries), new ones are dropped and counted in `access_log_gaps`. Queued entries are lost if the filter stops during the outage.
 
+### Unblock requests
+
+The block page has a **Request to unblock** button and a request ID, hidden until it is clicked. Staff answer requests, and look up IDs, in the dashboard under Filter, Unblock requests.
+
+- The ID is stored with the block in `access_log.request_id`, and requests in `unblock_requests`. Both are deleted with the rest of the history.
+- People can ask within a day of the block. Asking twice for the same site counts once, and nobody can have more than 20 requests waiting.
+- A custom block page needs `{{.RequestID}}` and a form that posts it as `id` to `{{.UnblockURL}}`. See `blockpage/blockpage.html`.
+
 ### Schedules
 
 Schedule behavior:

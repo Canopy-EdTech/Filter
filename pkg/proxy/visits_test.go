@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,15 @@ func (r *fakeRecorder) Record(e accesslog.Entry) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.entries = append(r.entries, e)
+}
+
+func (r *fakeRecorder) RequestUnblock(_ context.Context, id string) error {
+	for _, e := range r.all() {
+		if id != "" && e.RequestID == id {
+			return nil
+		}
+	}
+	return accesslog.ErrUnknownRequest
 }
 
 func (r *fakeRecorder) all() []accesslog.Entry {

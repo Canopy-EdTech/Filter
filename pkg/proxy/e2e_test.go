@@ -85,7 +85,7 @@ func newHarness(t *testing.T, rules map[int64][]fakedb.Rule, networks ...map[str
 	engine := filter.NewEngine(db)
 
 	pagePath := filepath.Join(t.TempDir(), "blockpage.html")
-	if err := os.WriteFile(pagePath, []byte("<html>BLOCKED host={{.Host}} reason={{.Reason}}</html>"), 0o600); err != nil {
+	if err := os.WriteFile(pagePath, []byte("<html>BLOCKED host={{.Host}} reason={{.Reason}} id=[{{.RequestID}}] to={{.UnblockURL}}</html>"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

@@ -62,9 +62,15 @@
             {{if .Reason}}{{.Reason}}{{else}}This website is not allowed on this network{{end}}
           </dd>
         </div>
+        {{if .RequestID}}<div class="govuk-summary-list__row">
+          <dt class="govuk-summary-list__key">Request ID</dt>
+          <dd class="govuk-summary-list__value">
+            <details class="govuk-details" style="margin-bottom:0"><summary class="govuk-details__summary"><span class="govuk-details__summary-text">Click to show</span></summary><div class="govuk-details__text"><code>{{.RequestID}}</code></div></details>
+          </dd>
+        </div>{{end}}
       </dl>
 
-      <p class="govuk-body">Think this is a mistake? Ask your network administrator.</p>
+      <p class="govuk-body">Think this is a mistake? {{if .RequestID}}Ask for it to be unblocked, or give your network administrator the request ID.{{else}}Ask your network administrator.{{end}}</p>
 
       <div class="govuk-button-group">
         
@@ -79,6 +85,10 @@
    onclick="window.history.back()">
   Go back
 </button>
+{{if .RequestID}}<form method="post" action="{{.UnblockURL}}" style="display:contents">
+  <input type="hidden" name="id" value="{{.RequestID}}">
+  <button type="submit" class="govuk-button govuk-button--secondary" style="background-color:#f3f3f3;box-shadow:0 2px 0 #858686">Request to unblock</button>
+</form>{{end}}
 
       </div>
     </div>

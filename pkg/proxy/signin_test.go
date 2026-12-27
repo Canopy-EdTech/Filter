@@ -229,3 +229,32 @@ func TestE2ESignInHostRequests(t *testing.T) {
 		t.Errorf("unknown page: %d", resp.StatusCode)
 	}
 }
+
+func TestE2EUnblockRequest(t *testing.T) {
+	h, up := newSignInHarness(t, fakedb.SignIn{})
+	_, body := h.do(http.MethodGet, "http://blocked.example/x", nil, navigate)
+	_, rest, _ := strings.Cut(body, "id=[")
+	id, _, _ := strings.Cut(rest, "]")
+	if e := h.history.only(t, accesslog.Block); len(id) != 14 || e.RequestID != id {
+		t.Fatalf("page shows %q, recorded %q", id, e.RequestID)
+	}
+	target := "https://" + filter.SignInHost + "/unblock"
+	if !strings.Contains(body, "to="+target) {
+		t.Fatalf("page: %s", body)
+	}
+	header := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
+	for value, want := range map[string]int{id: http.StatusOK, "AAAA-AAAA-AAAA": http.StatusNotFound, "": http.StatusNotFound} {
+		if resp, page := h.do(http.MethodPost, target, strings.NewReader(url.Values{"id": {value}}.Encode()), header); resp.StatusCode != want {
+			t.Errorf("%q: %d %s", value, resp.StatusCode, page)
+		}
+	}
+	if resp, _ := h.get(target); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("GET: %d", resp.StatusCode)
+	}
+	h.do(http.MethodGet, up.URL, nil, navigate)
+	for _, e := range h.history.all() {
+		if e.Kind != accesslog.Block && e.RequestID != "" {
+			t.Errorf("a visit has a request ID: %+v", e)
+		}
+	}
+}

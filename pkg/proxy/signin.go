@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"errors"
 	"html/template"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 
+	"github.com/Canopy-EdTech/Filter/pkg/accesslog"
 	"github.com/Canopy-EdTech/Filter/pkg/filter"
 	"github.com/elazarl/goproxy"
 )
@@ -29,8 +31,9 @@ var signInPage = template.Must(template.New("signin").Parse(`<!DOCTYPE html>
 // signInServer answers requests for filter.SignInHost and turns away clients
 // that have yet to sign in.
 type signInServer struct {
-	engine *filter.Engine
-	logger *slog.Logger
+	engine   *filter.Engine
+	logger   *slog.Logger
+	recorder Recorder // may be nil
 }
 
 // challenge is the answer to a request from a client that must sign in first:
@@ -82,6 +85,9 @@ func (s *signInServer) serve(req *http.Request) *http.Response {
 		}
 		return redirect(req, "https://"+filter.SignInHost+"/")
 
+	case req.URL.Path == unblockPath && req.Method == http.MethodPost && s.recorder != nil:
+		return s.unblock(req)
+
 	case req.URL.Path == "/sign-out" && req.Method == http.MethodPost:
 		// Other sites must not be able to sign people out.
 		if req.Header.Get("Origin") != "https://"+filter.SignInHost {
@@ -100,6 +106,33 @@ func (s *signInServer) serve(req *http.Request) *http.Response {
 		return s.page(req, http.StatusOK, "You are not signed in", "If this network needs you to sign in, you will be asked when you open a website.", false)
 	}
 	return s.page(req, http.StatusNotFound, "Page not found", "There is nothing at this address.", false)
+}
+
+// unblockPath is where the button on the block page leads.
+const unblockPath = "/unblock"
+
+// unblock passes a request from the block page on to staff. Knowing the ID,
+// which can't be guessed, is all that is needed.
+func (s *signInServer) unblock(req *http.Request) *http.Response {
+	id := ""
+	if body, err := io.ReadAll(io.LimitReader(req.Body, 1000)); err == nil {
+		if form, err := url.ParseQuery(string(body)); err == nil {
+			id = form.Get("id")
+		}
+	}
+	switch err := s.recorder.RequestUnblock(req.Context(), id); {
+	case err == nil:
+		return s.page(req, http.StatusOK, "Request sent", "Staff will look at your request. Until they do, the page stays blocked. You can close this page.", false)
+	case errors.Is(err, accesslog.ErrUnknownRequest):
+		return s.page(req, http.StatusNotFound, "Request not sent", "This blocked page is too old. Open the website again, then ask from the new page.", false)
+	case errors.Is(err, accesslog.ErrAnswered):
+		return s.page(req, http.StatusOK, "Already answered", "Staff have already looked at this request. If the website is still blocked, please ask them about it.", false)
+	case errors.Is(err, accesslog.ErrTooManyRequests):
+		return s.page(req, http.StatusTooManyRequests, "Request not sent", "You already have many requests waiting. Please wait until staff have looked at them.", false)
+	default:
+		s.logger.Error("Failed to save an unblock request", "error", err)
+		return s.page(req, http.StatusServiceUnavailable, "Request not sent", "Please try again in a moment.", false)
+	}
 }
 
 func (s *signInServer) page(req *http.Request, status int, title, text string, signOut bool) *http.Response {

@@ -31,18 +31,22 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 			recorder.Record(entry)
 		}
 	}
-	reportBlock := func(req *http.Request, reason filter.BlockReason) {
+	// reportBlock returns the reason with the ID the block is recorded under.
+	reportBlock := func(req *http.Request, reason filter.BlockReason) filter.BlockReason {
 		logBlock(logger, req.URL.Hostname(), reason)
-		if isPreflight(req) {
-			return // the real request follows and is recorded instead
+		if isPreflight(req) || recorder == nil {
+			return reason // after a preflight, the real request is recorded instead
 		}
+		reason.RequestID = accesslog.NewRequestID()
 		entry := newEntry(blockingEngine, req, accesslog.Block)
 		entry.Status = http.StatusForbidden
 		entry.Reason = reason.AdminReason
+		entry.RequestID = reason.RequestID
 		record(entry)
+		return reason
 	}
 
-	signIn := &signInServer{engine: blockingEngine, logger: logger}
+	signIn := &signInServer{engine: blockingEngine, logger: logger, recorder: recorder}
 	if logger == nil {
 		signIn.logger = slog.New(slog.DiscardHandler)
 	}
@@ -101,7 +105,7 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 			return req, nil
 		}
 
-		reportBlock(req, blockReason)
+		blockReason = reportBlock(req, blockReason)
 		ctx.UserData = uninspected{}
 		return req, renderBlockResponse(req, blockPage, blockReason)
 	})
@@ -178,7 +182,7 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 			return blockingEngine.CheckResponseWithReason(resp, b)
 		})
 		if decision == filter.Block && resp.Request != nil {
-			reportBlock(resp.Request, blockReason)
+			blockReason = reportBlock(resp.Request, blockReason)
 
 			// Render a clean local 403 response
 			blocked := renderBlockResponse(resp.Request, blockPage, blockReason)
@@ -608,11 +612,12 @@ func renderBlockResponse(req *http.Request, blockPage *template.Template, reason
 func renderBlockPage(req *http.Request, blockPage *template.Template, reason filter.BlockReason) *http.Response {
 	var body bytes.Buffer
 	data := struct {
-		Host   string
-		Reason string
+		Host, Reason, RequestID, UnblockURL string
 	}{
-		Host:   req.URL.Hostname(),
-		Reason: reason.Reason,
+		Host:       req.URL.Hostname(),
+		Reason:     reason.Reason,
+		RequestID:  reason.RequestID,
+		UnblockURL: "https://" + filter.SignInHost + unblockPath,
 	}
 
 	if err := blockPage.Execute(&body, data); err != nil {

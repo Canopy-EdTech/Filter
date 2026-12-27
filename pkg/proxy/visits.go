@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -12,6 +13,8 @@ import (
 // Recorder stores browsing history. Record must not block.
 type Recorder interface {
 	Record(accesslog.Entry)
+	// RequestUnblock asks staff to unblock what was blocked under id.
+	RequestUnblock(ctx context.Context, id string) error
 }
 
 func newEntry(engine *filter.Engine, req *http.Request, kind accesslog.Kind) accesslog.Entry {

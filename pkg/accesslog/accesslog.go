@@ -40,6 +40,8 @@ type Entry struct {
 	URL      string
 	Status   int
 	Reason   string
+	// RequestID is for blocks only; see NewRequestID.
+	RequestID string
 }
 
 const (
@@ -260,13 +262,13 @@ func (r *Recorder) write(batch []Entry) error {
 }
 
 const insertQuery = `
-INSERT INTO access_log (logged_at, client_ip, group_id, kind, method, host, url, status, reason, user_name)
-SELECT t, NULLIF(ip, '')::inet, g, k, m, h, NULLIF(u, ''), NULLIF(s, 0), NULLIF(r, ''), NULLIF(n, '')
-FROM unnest($1::timestamptz[], $2::text[], $3::int[], $4::text[], $5::text[], $6::text[], $7::text[], $8::int[], $9::text[], $10::text[])
-     AS e(t, ip, g, k, m, h, u, s, r, n)`
+INSERT INTO access_log (logged_at, client_ip, group_id, kind, method, host, url, status, reason, user_name, request_id)
+SELECT t, NULLIF(ip, '')::inet, g, k, m, h, NULLIF(u, ''), NULLIF(s, 0), NULLIF(r, ''), NULLIF(n, ''), NULLIF(q, '')
+FROM unnest($1::timestamptz[], $2::text[], $3::int[], $4::text[], $5::text[], $6::text[], $7::text[], $8::int[], $9::text[], $10::text[], $11::text[])
+     AS e(t, ip, g, k, m, h, u, s, r, n, q)`
 
 func (r *Recorder) insert(batch []Entry) error {
-	var times, ips, kinds, methods, hosts, urls, reasons, users pq.StringArray
+	var times, ips, kinds, methods, hosts, urls, reasons, users, requests pq.StringArray
 	var groups, statuses pq.Int64Array
 	for _, e := range batch {
 		ip := ""
@@ -283,10 +285,11 @@ func (r *Recorder) insert(batch []Entry) error {
 		statuses = append(statuses, int64(e.Status))
 		reasons = append(reasons, e.Reason)
 		users = append(users, e.Username)
+		requests = append(requests, e.RequestID)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 	defer cancel()
-	_, err := r.db.ExecContext(ctx, insertQuery, times, ips, groups, kinds, methods, hosts, urls, statuses, reasons, users)
+	_, err := r.db.ExecContext(ctx, insertQuery, times, ips, groups, kinds, methods, hosts, urls, statuses, reasons, users, requests)
 	return err
 }
 

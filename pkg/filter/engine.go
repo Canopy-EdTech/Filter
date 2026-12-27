@@ -28,6 +28,9 @@ type Decision int
 type BlockReason struct {
 	Reason      string
 	AdminReason string
+	// RequestID identifies one block to the person and to staff. It is set
+	// once the block has been recorded.
+	RequestID string
 }
 
 const (
