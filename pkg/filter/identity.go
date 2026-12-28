@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Canopy-EdTech/Filter/pkg/youtube"
 	"github.com/lib/pq"
 )
 
@@ -48,6 +49,8 @@ type Client struct {
 	SignInRequired bool   // the group requires a sign-in and there is none
 	SafeSearch     bool   // search engines must filter their results
 	YouTube        YouTubeMode
+
+	youTube youTubeSettings
 }
 
 // YouTubeMode is how strictly YouTube must filter what it shows.
@@ -59,11 +62,32 @@ const (
 	YouTubeStrict   YouTubeMode = "strict"
 )
 
+// youTubeSettings are the settings of a group that are not rules.
+type youTubeSettings struct {
+	onlyAllowed  bool
+	shorts       youtube.Shorts
+	hideComments bool
+}
+
+// YouTubePolicy returns what the sender of a request may see on YouTube.
+func (e *Engine) YouTubePolicy(req *http.Request) youtube.Policy {
+	client := e.Client(req)
+	var policy youtube.Policy
+	if slot, err := e.getSlot(client.GroupID); err == nil {
+		policy = slot.YouTube
+	}
+	policy.OnlyAllowed = client.youTube.onlyAllowed
+	policy.Shorts = client.youTube.shorts
+	policy.HideComments = client.youTube.hideComments
+	return policy
+}
+
 // groupSettings are the settings of one group.
 type groupSettings struct {
 	requireSignIn bool
 	safeSearch    bool
 	youTube       YouTubeMode
+	youTubeSettings
 }
 
 type session struct {
@@ -120,7 +144,7 @@ func (e *Engine) Client(req *http.Request) Client {
 	}
 	settings := s.groups[client.GroupID]
 	client.SignInRequired = known && client.Username == "" && settings.requireSignIn
-	client.SafeSearch, client.YouTube = settings.safeSearch, settings.youTube
+	client.SafeSearch, client.YouTube, client.youTube = settings.safeSearch, settings.youTube, settings.youTubeSettings
 	return client
 }
 
@@ -232,7 +256,7 @@ WHERE s.expires_at > now()`
 INSERT INTO signin.services (id, complete_url) VALUES ($1, $2)
 ON CONFLICT (id) DO UPDATE SET complete_url = EXCLUDED.complete_url`
 	loginURLQuery      = `SELECT login_url FROM signin.settings`
-	groupSettingsQuery = `SELECT id, require_sign_in, safe_search, youtube_mode FROM groups`
+	groupSettingsQuery = `SELECT id, require_sign_in, safe_search, youtube_mode, youtube_only_allowed, youtube_shorts, youtube_hide_comments FROM groups`
 )
 
 // reloadSessions must be called with reloadMu held.
@@ -328,7 +352,7 @@ func (e *Engine) querySessions(extended map[netip.Addr]struct{}) (*identityState
 			id       int
 			settings groupSettings
 		)
-		if err := rows.Scan(&id, &settings.requireSignIn, &settings.safeSearch, &settings.youTube); err != nil {
+		if err := rows.Scan(&id, &settings.requireSignIn, &settings.safeSearch, &settings.youTube, &settings.onlyAllowed, &settings.shorts, &settings.hideComments); err != nil {
 			return err
 		}
 		next.groups[id] = settings

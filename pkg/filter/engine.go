@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+
+	"github.com/Canopy-EdTech/Filter/pkg/youtube"
 )
 
 // RuleAction is the compiled, ready-to-return outcome for a single rule.
@@ -21,6 +23,7 @@ type RuleAction struct {
 type CompiledSlot struct {
 	Domains  map[string]RuleAction
 	Keywords *regexp.Regexp
+	YouTube  youtube.Policy // only its rules, not the group's settings
 }
 
 type Decision int
@@ -31,6 +34,8 @@ type BlockReason struct {
 	// RequestID identifies one block to the person and to staff. It is set
 	// once the block has been recorded.
 	RequestID string
+	// YouTube is the video or channel that was blocked, if it was one.
+	YouTube youtube.Item
 }
 
 const (

@@ -57,7 +57,7 @@ Low-level settings live in `config.json` (copy `config.example.json`; the real f
 | `accept` | The site is never inspected over HTTPS, and works without signing in |
 | `accept_sign_in` | People must sign in first, even if their group doesn't require it. After that, the same as `accept` |
 
-Only domains can be accepted. With `accept_sign_in`, a connection that is already open keeps working after the person signs out, until the browser closes it. Don't use it for the site people sign in with, or nobody can.
+Only domains, and things on YouTube, can be accepted. With `accept_sign_in`, a connection that is already open keeps working after the person signs out, until the browser closes it. Don't use it for the site people sign in with, or nobody can.
 
 ### Assigning clients to groups
 
@@ -149,6 +149,34 @@ UPDATE groups SET safe_search = TRUE, youtube_mode = 'strict' WHERE name = 'Defa
 - YouTube decides what Restricted Mode hides. Strict also hides many harmless videos, and comments.
 - YouTube's phone and tablet apps may ignore the setting.
 
+### YouTube rules
+
+Rules can also be about YouTube channels, categories and videos. The dashboard has a page for them under Filter, YouTube; in SQL:
+
+| Rule type | `pattern` | Applies to |
+|---|---|---|
+| `youtube_video` | the ID in the video's address | one video |
+| `youtube_channel` | the channel's ID, starting with `UC` | all videos of a channel, and its page |
+| `youtube_category` | the English name, such as `Gaming` | all videos in it |
+
+`action` is `block` or `accept`, `label` is an optional name for people to read, and groups and schedules work as for other rules. The most specific rule wins: video, then channel, then category. So a blocked category can have allowed channels, and the other way round.
+
+Each group also has these settings, in `groups`:
+
+| Column | Effect |
+|---|---|
+| `youtube_only_allowed` | Only videos that a rule accepts can be watched. |
+| `youtube_shorts` | `hide` removes Shorts from YouTube, and opens links to them as ordinary videos. `block` blocks them, too. Only a rule for the video itself makes an exception. |
+| `youtube_hide_comments` | Removes comments and live chat. |
+
+- They work on YouTube's website, on phones as well, and for videos in other sites. For groups with rules about which videos can be watched, YouTube's phone and tablet apps don't play anything, as the filter can't tell what they play.
+- Blocked channels also disappear from search results and suggestions. Videos blocked by category may still be listed, but don't play. Advertisements aren't filtered.
+- The uploader of a video chooses its category, and many choose badly. Don't rely on categories alone.
+- Accepting a video or channel also ignores blocked words on its page. It doesn't bring back what Restricted Mode hides.
+- As with SafeSearch, an `accept` rule for `youtube.com` turns all of this off.
+- If a page doesn't say what its video is, such as with embedded videos, the filter asks YouTube, without saying who is watching. If that fails and a rule depends on it, the video is blocked.
+- All this depends on how YouTube's website works, which changes without notice.
+
 ### Browsing history
 
 The filter writes to the `access_log` table. `kind` is one of:
@@ -171,8 +199,9 @@ The filter writes to the `access_log` table. `kind` is one of:
 The block page has a **Request to unblock** button and a request ID, hidden until it is clicked. Staff answer requests, and look up IDs, in the dashboard under Filter, Unblock requests.
 
 - The ID is stored with the block in `access_log.request_id`, and requests in `unblock_requests`. Both are deleted with the rest of the history.
-- People can ask within a day of the block. Asking twice for the same site counts once, and nobody can have more than 20 requests waiting.
-- A custom block page needs `{{.RequestID}}` and a form that posts it as `id` to `{{.UnblockURL}}`. See `blockpage/blockpage.html`. It can use Canopy's design through the templates `canopy-top` and `canopy-bottom`, or be a complete page of its own.
+- People can ask within a day of the block. Asking twice for the same site, or the same video on YouTube, counts once, and nobody can have more than 20 requests waiting.
+- For blocks on YouTube, `youtube_id` says which video or channel it was, and `youtube_items` what that is called.
+- A custom block page needs `{{.RequestID}}` and a form that posts it as `id` to `{{.UnblockURL}}`. For YouTube videos, `{{.Title}}` and `{{.Channel}}` are set. See `blockpage/blockpage.html`. It can use Canopy's design through the templates `canopy-top` and `canopy-bottom`, or be a complete page of its own.
 
 ### Schedules
 

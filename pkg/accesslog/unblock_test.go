@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Canopy-EdTech/Filter/internal/pgtest"
+	"github.com/Canopy-EdTech/Filter/pkg/youtube"
 )
 
 func TestPostgresUnblockRequests(t *testing.T) {
@@ -70,5 +71,48 @@ func TestPostgresUnblockRequests(t *testing.T) {
 	}
 	if err := db.QueryRow(`SELECT count(*) FROM unblock_requests`).Scan(&group); err != nil || group != 0 {
 		t.Errorf("%d old requests kept (err %v)", group, err)
+	}
+}
+
+func TestPostgresYouTubeRequests(t *testing.T) {
+	db := pgtest.NewDB(t)
+	r, err := New(db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	ctx := context.Background()
+	ask := func(item youtube.Item) {
+		t.Helper()
+		id := NewRequestID()
+		r.Record(Entry{Kind: Block, Method: "GET", Host: "www.youtube.com", GroupID: 1, Username: "ann", RequestID: id, YouTube: item})
+		if err := r.RequestUnblock(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	video := youtube.Item{ID: "aaaaaaaaaaa", Title: "One", ChannelID: "UCx", ChannelName: "Channel", Category: "Music"}
+	ask(video)
+	ask(video) // counts once
+	ask(youtube.Item{ID: "bbbbbbbbbbb", Title: "Two\x00"})
+	ask(youtube.Item{ID: "ccccccccccc"}) // nothing known about it
+	ask(youtube.Item{ID: "aaaaaaaaaaa", Title: "Renamed"})
+
+	var requests, items int
+	var title, channel, category string
+	if err := db.QueryRow(`SELECT (SELECT count(DISTINCT youtube_id) FROM unblock_requests), (SELECT count(*) FROM youtube_items), title, channel_name, category
+FROM youtube_items WHERE id = 'aaaaaaaaaaa'`).Scan(&requests, &items, &title, &channel, &category); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 3 || items != 2 || title != "Renamed" || channel != "Channel" || category != "Music" {
+		t.Errorf("%d requests, %d items, %q by %q in %q", requests, items, title, channel, category)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM unblock_requests`).Scan(&requests); err != nil || requests != 3 {
+		t.Errorf("%d requests, %v", requests, err)
+	}
+	if _, err := db.Exec(`UPDATE youtube_items SET seen_at = now() - interval '2 years' WHERE id = 'bbbbbbbbbbb'; SELECT maintain_access_log()`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM youtube_items`).Scan(&items); err != nil || items != 1 {
+		t.Errorf("%d items after maintenance, %v", items, err)
 	}
 }

@@ -37,15 +37,15 @@ WITH block AS (
     SELECT count(*) AS n FROM unblock_requests u, block b
     WHERE u.status = 'pending' AND COALESCE(u.user_name, host(u.client_ip), '') = COALESCE(b.user_name, host(b.client_ip), '')
 ), added AS (
-    INSERT INTO unblock_requests (request_id, blocked_at, client_ip, user_name, group_id, host, url, reason)
-    SELECT request_id, logged_at, client_ip, user_name, group_id, host, url, reason FROM block, waiting WHERE waiting.n < $2
+    INSERT INTO unblock_requests (request_id, blocked_at, client_ip, user_name, group_id, host, url, reason, youtube_id)
+    SELECT request_id, logged_at, client_ip, user_name, group_id, host, url, reason, youtube_id FROM block, waiting WHERE waiting.n < $2
     ON CONFLICT DO NOTHING
 )
 SELECT waiting.n >= $2, COALESCE((SELECT status FROM unblock_requests WHERE request_id = $1), '') -- before adding it
 FROM block, waiting`
 
 // RequestUnblock asks staff to unblock what was blocked under id. It succeeds
-// without adding anything if the person is already waiting for the same site.
+// without adding anything if the person is already waiting for the same site, or video on YouTube.
 func (r *Recorder) RequestUnblock(ctx context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()

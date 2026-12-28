@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Canopy-EdTech/Filter/pkg/youtube"
 )
 
 // Rules are loaded from Postgres together with their schedules and cached per
@@ -329,6 +331,7 @@ func secondsToDuration(secs float64) time.Duration {
 func compile(rules []*scheduledRule, t time.Time) (CompiledSlot, time.Time, error) {
 	domains := make(map[string]RuleAction)
 	var keywordPatterns []string
+	policy := youtube.Policy{Videos: map[string]bool{}, Channels: map[string]bool{}, Categories: map[string]bool{}}
 
 	for _, r := range rules {
 		if !r.activeAt(t) {
@@ -355,6 +358,12 @@ func compile(rules []*scheduledRule, t time.Time) (CompiledSlot, time.Time, erro
 			if decision == Block && r.pattern != "" {
 				keywordPatterns = append(keywordPatterns, keywordAlternative(r.pattern))
 			}
+		case "youtube_video":
+			addYouTubeRule(policy.Videos, r.pattern, decision)
+		case "youtube_channel":
+			addYouTubeRule(policy.Channels, r.pattern, decision)
+		case "youtube_category":
+			addYouTubeRule(policy.Categories, strings.ToLower(r.pattern), decision)
 		}
 	}
 
@@ -366,7 +375,15 @@ func compile(rules []*scheduledRule, t time.Time) (CompiledSlot, time.Time, erro
 			return CompiledSlot{}, time.Time{}, fmt.Errorf("compile keyword regex: %w", err)
 		}
 	}
-	return CompiledSlot{Domains: domains, Keywords: keywords}, nextTransition(rules, t), nil
+	return CompiledSlot{Domains: domains, Keywords: keywords, YouTube: policy}, nextTransition(rules, t), nil
+}
+
+// addYouTubeRule adds a rule; if rules disagree about something, block wins.
+func addYouTubeRule(rules map[string]bool, pattern string, decision Decision) {
+	pattern = strings.TrimSpace(pattern)
+	if earlier, ok := rules[pattern]; pattern != "" && (!ok || earlier) {
+		rules[pattern] = decision == Accept
+	}
 }
 
 func priority(d Decision) int {

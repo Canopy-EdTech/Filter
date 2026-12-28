@@ -8,6 +8,7 @@ import (
 
 	"github.com/Canopy-EdTech/Filter/pkg/accesslog"
 	"github.com/Canopy-EdTech/Filter/pkg/filter"
+	"github.com/Canopy-EdTech/Filter/pkg/youtube"
 )
 
 // Recorder stores browsing history. Record must not block.
@@ -15,6 +16,16 @@ type Recorder interface {
 	Record(accesslog.Entry)
 	// RequestUnblock asks staff to unblock what was blocked under id.
 	RequestUnblock(ctx context.Context, id string) error
+}
+
+// describeYouTube adds the video or channel to an entry. Its page is what the
+// person tried to open, rather than the background call that asked for it.
+func describeYouTube(entry *accesslog.Entry, item youtube.Item) {
+	entry.YouTube = item
+	if strings.Contains(entry.URL, "/youtubei/") {
+		page := youtube.PageURL(item.ID)
+		entry.Method, entry.Host, entry.URL = http.MethodGet, page.Host, page.String()
+	}
 }
 
 func newEntry(engine *filter.Engine, req *http.Request, kind accesslog.Kind) accesslog.Entry {

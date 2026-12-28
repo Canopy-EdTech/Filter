@@ -11,6 +11,10 @@
       <code>{{if .Host}}{{.Host}}{{else}}unknown{{end}}</code>
     </dd>
   </div>
+  {{if .Title}}<div class="govuk-summary-list__row">
+    <dt class="govuk-summary-list__key">{{if .Channel}}Video{{else}}Channel{{end}}</dt>
+    <dd class="govuk-summary-list__value govuk-!-text-break-word">{{.Title}}{{with .Channel}}, by {{.}}{{end}}</dd>
+  </div>{{end}}
   <div class="govuk-summary-list__row">
     <dt class="govuk-summary-list__key">Reason</dt>
     <dd class="govuk-summary-list__value">

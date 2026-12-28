@@ -17,6 +17,7 @@ import (
 	"github.com/Canopy-EdTech/Filter/blockpage"
 	"github.com/Canopy-EdTech/Filter/pkg/accesslog"
 	"github.com/Canopy-EdTech/Filter/pkg/filter"
+	"github.com/Canopy-EdTech/Filter/pkg/youtube"
 	"github.com/elazarl/goproxy"
 )
 
@@ -32,17 +33,27 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 			recorder.Record(entry)
 		}
 	}
+	videos := newYouTubeFilter(blockingEngine, p)
 	// reportBlock returns the reason with the ID the block is recorded under.
 	reportBlock := func(req *http.Request, reason filter.BlockReason) filter.BlockReason {
 		logBlock(logger, req.URL.Hostname(), reason)
-		if isPreflight(req) || recorder == nil {
-			return reason // after a preflight, the real request is recorded instead
+		if isPreflight(req) {
+			return reason // the real request, which follows, is recorded instead
+		}
+		if reason.YouTube.ID == "" {
+			reason.YouTube = videos.shownBy(req)
+		}
+		if recorder == nil {
+			return reason
 		}
 		reason.RequestID = accesslog.NewRequestID()
 		entry := newEntry(blockingEngine, req, accesslog.Block)
 		entry.Status = http.StatusForbidden
 		entry.Reason = reason.AdminReason
 		entry.RequestID = reason.RequestID
+		if reason.YouTube.ID != "" {
+			describeYouTube(&entry, reason.YouTube)
+		}
 		record(entry)
 		return reason
 	}
@@ -63,6 +74,13 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 
 		if filter.IsInternalHost(req.URL.Host) {
 			ctx.UserData = uninspected{}
+			if item := youTubeItemAsked(req); item.ID != "" {
+				page := youTubePage(req, item)
+				if reason, ok := videos.explain(page, item); ok {
+					return req, renderBlockResponse(page, blockPage, reportBlock(page, reason))
+				}
+				return req, redirect(req, page.URL.String())
+			}
 			return req, signIn.serve(req)
 		}
 		if blockingEngine.IsLoginServer(req.URL) {
@@ -103,6 +121,14 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 		}
 		if decision != filter.Block {
 			applySafety(req, ctx, client, safeSearch)
+			call, answer := videos.request(req)
+			if answer != nil {
+				ctx.UserData = uninspected{}
+				return req, answer
+			}
+			if call != nil {
+				ctx.UserData = call
+			}
 			return req, nil
 		}
 
@@ -153,6 +179,27 @@ func NewServer(addr string, blockingEngine *filter.Engine, logger *slog.Logger, 
 				}
 			}
 			return resp
+		}
+
+		// YouTube, for groups with rules about it.
+		if call, ok := ctx.UserData.(*youTubeCall); ok {
+			shown, chosen := videos.response(resp, call)
+			for _, block := range shown {
+				reason := blockReason(block)
+				if call.page {
+					resp.Body.Close()
+					return renderBlockResponse(ctx.Req, blockPage, reportBlock(ctx.Req, reason))
+				}
+				if !call.preview {
+					reportBlock(ctx.Req, reason)
+				}
+			}
+			if chosen {
+				// Someone looked at this and accepted it, so words on its page
+				// don't block it.
+				recordVisit()
+				return resp
+			}
 		}
 
 		// FIX 2: Only inspect text/HTML content (skips media, binaries, fonts)
@@ -614,11 +661,16 @@ func renderBlockPage(req *http.Request, blockPage *template.Template, reason fil
 	var body bytes.Buffer
 	data := struct {
 		Host, Reason, RequestID, UnblockURL string
+		Title, Channel                      string // of a YouTube video, or just the title for a channel
 	}{
 		Host:       req.URL.Hostname(),
 		Reason:     reason.Reason,
 		RequestID:  reason.RequestID,
 		UnblockURL: "https://" + filter.InternalHost + unblockPath,
+		Title:      reason.YouTube.Title,
+	}
+	if youtube.IsVideoID(reason.YouTube.ID) {
+		data.Channel = reason.YouTube.ChannelName
 	}
 
 	if err := blockPage.Execute(&body, data); err != nil {

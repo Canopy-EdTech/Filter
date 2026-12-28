@@ -77,6 +77,10 @@ type SignIn struct {
 	RequireSignIn []int          // groups
 	SafeSearch    []int          // groups
 	YouTube       map[int]string // mode by group, "off" if missing
+
+	// These apply to all groups.
+	YouTubeOnlyAllowed, YouTubeHideComments bool
+	YouTubeShorts                           string
 }
 
 // Session is one client_sessions row joined with the user's group.
@@ -225,13 +229,13 @@ func (s *signInStmt) Query([]driver.Value) (driver.Rows, error) {
 		}
 		return out, nil
 	default:
-		out := &rows{columns: []string{"id", "require_sign_in", "safe_search", "youtube_mode"}}
+		out := &rows{columns: []string{"id", "require_sign_in", "safe_search", "youtube_mode", "youtube_only_allowed", "youtube_shorts", "youtube_hide_comments"}}
 		for _, id := range []int{1, 2, 99} { // the groups tests use
 			mode := in.YouTube[id]
 			if mode == "" {
 				mode = "off"
 			}
-			out.data = append(out.data, []driver.Value{int64(id), slices.Contains(in.RequireSignIn, id), slices.Contains(in.SafeSearch, id), mode})
+			out.data = append(out.data, []driver.Value{int64(id), slices.Contains(in.RequireSignIn, id), slices.Contains(in.SafeSearch, id), mode, in.YouTubeOnlyAllowed, in.YouTubeShorts, in.YouTubeHideComments})
 		}
 		return out, nil
 	}

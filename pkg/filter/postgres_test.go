@@ -2,6 +2,7 @@ package filter
 
 import (
 	"database/sql"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -399,5 +400,33 @@ func TestPostgresGroupSafetySettings(t *testing.T) {
 	}
 	if got := clientAt(e, "10.0.1.9"); got.SafeSearch || got.YouTube != YouTubeOff {
 		t.Errorf("group 1: %+v", got)
+	}
+}
+
+func TestPostgresYouTube(t *testing.T) {
+	db := newSchemaDB(t)
+	addRule(t, db, "youtube_channel", "UCa", "block", []int{2}, [3]any{"00:00", "23:59:59.999999", 127})
+	addRule(t, db, "youtube_channel", "UCa", "accept", []int{2}, [3]any{"00:00", "23:59:59.999999", 127}) // block wins
+	addRule(t, db, "youtube_category", "Gaming", "block", []int{2}, [3]any{"00:00", "23:59:59.999999", 127})
+	addRule(t, db, "youtube_video", "v", "accept", []int{2}, [3]any{"00:00", "23:59:59.999999", 127})
+	if _, err := db.Exec("UPDATE groups SET youtube_only_allowed = TRUE, youtube_shorts = 'block', youtube_hide_comments = TRUE WHERE id = 2"); err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(db)
+	if _, err := db.Exec("INSERT INTO group_networks VALUES ('10.0.0.0/8', 2)"); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "https://www.youtube.com/", nil)
+	req.RemoteAddr = "10.1.1.1:1"
+	p := engine.YouTubePolicy(req)
+	if allowed, ok := p.Channels["UCa"]; !ok || allowed || p.Categories["gaming"] || !p.Videos["v"] || !p.OnlyAllowed || p.Shorts != "block" || !p.HideComments {
+		t.Errorf("%+v", p)
+	}
+	req.RemoteAddr = "192.0.2.1:1"
+	if p := engine.YouTubePolicy(req); p.Active() {
+		t.Errorf("another group: %+v", p)
+	}
+	if _, err := db.Exec("INSERT INTO rules (type, pattern, action) VALUES ('youtube_video', 'v', 'accept_sign_in')"); err == nil {
+		t.Error("a YouTube rule with sign-in was accepted")
 	}
 }

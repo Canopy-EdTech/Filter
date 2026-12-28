@@ -148,7 +148,7 @@ func TestPostgresSignInCodes(t *testing.T) {
 	if name, err := e.CompleteSignIn(req, "good"); err != nil || name != "ann" {
 		t.Fatalf("%q, %v", name, err)
 	}
-	if got := clientAt(e, "10.0.2.7"); got != (Client{GroupID: 99, Username: "ann", YouTube: YouTubeOff}) {
+	if got := clientAt(e, "10.0.2.7"); got != (Client{GroupID: 99, Username: "ann", YouTube: YouTubeOff, youTube: youTubeSettings{shorts: "allow"}}) {
 		t.Fatalf("after sign-in: %+v", got)
 	}
 	if _, err := e.CompleteSignIn(req, "good"); !errors.Is(err, ErrInvalidCode) {

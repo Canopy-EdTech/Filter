@@ -133,7 +133,13 @@ func (s *signInServer) page(req *http.Request, status int, title, text, username
 	}
 	resp := goproxy.NewResponse(req, "text/html; charset=utf-8", status, body.String())
 	resp.Header.Set("Cache-Control", "no-store")
-	resp.Header.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	// A request to unblock can come from a frame, such as a video in another
+	// page. Only the page with a button must not be framed.
+	ancestors := "*"
+	if username != "" {
+		ancestors = "'none'"
+	}
+	resp.Header.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors "+ancestors+"; base-uri 'none'")
 	return resp
 }
 

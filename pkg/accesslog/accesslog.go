@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Canopy-EdTech/Filter/pkg/youtube"
 	"github.com/lib/pq"
 )
 
@@ -42,6 +43,8 @@ type Entry struct {
 	Reason   string
 	// RequestID is for blocks only; see NewRequestID.
 	RequestID string
+	// YouTube is the video or channel a block is about, if any.
+	YouTube youtube.Item
 }
 
 const (
@@ -262,13 +265,13 @@ func (r *Recorder) write(batch []Entry) error {
 }
 
 const insertQuery = `
-INSERT INTO access_log (logged_at, client_ip, group_id, kind, method, host, url, status, reason, user_name, request_id)
-SELECT t, NULLIF(ip, '')::inet, g, k, m, h, NULLIF(u, ''), NULLIF(s, 0), NULLIF(r, ''), NULLIF(n, ''), NULLIF(q, '')
-FROM unnest($1::timestamptz[], $2::text[], $3::int[], $4::text[], $5::text[], $6::text[], $7::text[], $8::int[], $9::text[], $10::text[], $11::text[])
-     AS e(t, ip, g, k, m, h, u, s, r, n, q)`
+INSERT INTO access_log (logged_at, client_ip, group_id, kind, method, host, url, status, reason, user_name, request_id, youtube_id)
+SELECT t, NULLIF(ip, '')::inet, g, k, m, h, NULLIF(u, ''), NULLIF(s, 0), NULLIF(r, ''), NULLIF(n, ''), NULLIF(q, ''), NULLIF(y, '')
+FROM unnest($1::timestamptz[], $2::text[], $3::int[], $4::text[], $5::text[], $6::text[], $7::text[], $8::int[], $9::text[], $10::text[], $11::text[], $12::text[])
+     AS e(t, ip, g, k, m, h, u, s, r, n, q, y)`
 
 func (r *Recorder) insert(batch []Entry) error {
-	var times, ips, kinds, methods, hosts, urls, reasons, users, requests pq.StringArray
+	var times, ips, kinds, methods, hosts, urls, reasons, users, requests, videos pq.StringArray
 	var groups, statuses pq.Int64Array
 	for _, e := range batch {
 		ip := ""
@@ -286,10 +289,46 @@ func (r *Recorder) insert(batch []Entry) error {
 		reasons = append(reasons, e.Reason)
 		users = append(users, e.Username)
 		requests = append(requests, e.RequestID)
+		videos = append(videos, e.YouTube.ID)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 	defer cancel()
-	_, err := r.db.ExecContext(ctx, insertQuery, times, ips, groups, kinds, methods, hosts, urls, statuses, reasons, users, requests)
+	if err := r.describe(ctx, batch); err != nil {
+		return err
+	}
+	_, err := r.db.ExecContext(ctx, insertQuery, times, ips, groups, kinds, methods, hosts, urls, statuses, reasons, users, requests, videos)
+	return err
+}
+
+const describeQuery = `
+INSERT INTO youtube_items (id, title, channel_id, channel_name, category)
+SELECT i, t, NULLIF(c, ''), NULLIF(n, ''), NULLIF(k, '')
+FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) AS e(i, t, c, n, k) ORDER BY i
+ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, seen_at = now(),
+    channel_id = COALESCE(EXCLUDED.channel_id, youtube_items.channel_id),
+    channel_name = COALESCE(EXCLUDED.channel_name, youtube_items.channel_name),
+    category = COALESCE(EXCLUDED.category, youtube_items.category)`
+
+// describe stores what the YouTube videos and channels in a batch are.
+func (r *Recorder) describe(ctx context.Context, batch []Entry) error {
+	var ids, titles, channels, names, categories pq.StringArray
+	seen := make(map[string]bool)
+	for _, e := range batch {
+		item := e.YouTube
+		if item.ID == "" || item.Title == "" || seen[item.ID] {
+			continue
+		}
+		seen[item.ID] = true
+		ids = append(ids, item.ID)
+		titles = append(titles, clean(item.Title, maxTextLength))
+		channels = append(channels, clean(item.ChannelID, maxTextLength))
+		names = append(names, clean(item.ChannelName, maxTextLength))
+		categories = append(categories, clean(item.Category, maxTextLength))
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := r.db.ExecContext(ctx, describeQuery, ids, titles, channels, names, categories)
 	return err
 }
 
